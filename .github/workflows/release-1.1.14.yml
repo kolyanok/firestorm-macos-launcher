@@ -1,0 +1,49 @@
+name: Build and publish Firestorm Launcher 1.1.14
+on:
+  push:
+    branches: ['release/v1.1.14-build']
+permissions:
+  contents: read
+jobs:
+  intel-tests:
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: afb56d0615d9029599d88f0dcff3b584acc38131
+      - run: bash test.sh
+  publish:
+    needs: intel-tests
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: afb56d0615d9029599d88f0dcff3b584acc38131
+      - run: bash test.sh
+      - name: Build and verify Universal 2 archive
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/launcher-1.1.13.zip"
+          curl -fsSL --retry 3 --output "$prior" https://github.com/kolyanok/firestorm-macos-launcher/releases/download/v1.1.13/Firestorm-Launcher-1.1.13-macOS-Universal.zip
+          echo "d52f950094d4bed6c2b8ab0e41f991e1db07ed70bc9d3bd599fa376f616b9cc2  $prior" | shasum -a 256 -c
+          ditto -x -k "$prior" "$RUNNER_TEMP/prior-launcher"
+          payload="$RUNNER_TEMP/prior-launcher/Firestorm-Launcher/Firestorm Launcher.app/Contents/Resources"
+          FIRESTORM_CLIENT_PAYLOAD_DIR="$payload" bash build.sh
+          package=Firestorm-Launcher-1.1.14-macOS-Universal.zip
+          mv dist/Firestorm-Launcher-macOS.zip "dist/$package"
+          (cd dist && shasum -a 256 "$package" > "$package.sha256" && shasum -a 256 -c "$package.sha256")
+          unzip -tq "dist/$package"
+      - name: Publish v1.1.14
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          - **Copy diagnostics** copies version, architecture, realm and connection status, and recent error codes. The report excludes paths, account details, and raw logs.
+          - **Remove client…** asks for confirmation and moves the selected Firestorm installation to the macOS Trash. It protects folders containing unrelated top-level files.
+          - Universal 2 build for Intel and Apple Silicon on macOS 14 or later.
+          NOTES
+          gh release create v1.1.14 --target afb56d0615d9029599d88f0dcff3b584acc38131 --title 'Firestorm Launcher v1.1.14' --notes-file "$RUNNER_TEMP/release-notes.md" \
+            dist/Firestorm-Launcher-1.1.14-macOS-Universal.zip dist/Firestorm-Launcher-1.1.14-macOS-Universal.zip.sha256
