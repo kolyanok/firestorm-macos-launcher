@@ -31,9 +31,7 @@ for architecture in arm64 x86_64; do
 done
 xcrun lipo -create "$stage/FirestormLauncher-arm64" "$stage/FirestormLauncher-x86_64" \
   -output "$app/Contents/MacOS/FirestormLauncher"
-for architecture in arm64 x86_64; do
-  xcrun lipo -verify_arch "$architecture" "$app/Contents/MacOS/FirestormLauncher"
-done
+xcrun lipo "$app/Contents/MacOS/FirestormLauncher" -verify_arch arm64 x86_64
 cp "$project/Info.plist" "$app/Contents/Info.plist"
 for localization in "$project"/Resources/*.lproj; do
   ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"

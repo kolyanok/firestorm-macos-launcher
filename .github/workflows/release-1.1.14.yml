@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: afb56d0615d9029599d88f0dcff3b584acc38131
+          ref: 78af3079fbe8d3efe30a7d0e3bf4a2f4b35c98a1
       - run: bash test.sh
   publish:
     needs: intel-tests
@@ -20,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: afb56d0615d9029599d88f0dcff3b584acc38131
+          ref: 78af3079fbe8d3efe30a7d0e3bf4a2f4b35c98a1
       - run: bash test.sh
       - name: Build and verify Universal 2 archive
         run: |
@@ -45,5 +45,5 @@ jobs:
           - **Remove client…** asks for confirmation and moves the selected Firestorm installation to the macOS Trash. It protects folders containing unrelated top-level files.
           - Universal 2 build for Intel and Apple Silicon on macOS 14 or later.
           NOTES
-          gh release create v1.1.14 --target afb56d0615d9029599d88f0dcff3b584acc38131 --title 'Firestorm Launcher v1.1.14' --notes-file "$RUNNER_TEMP/release-notes.md" \
+          gh release create v1.1.14 --target 78af3079fbe8d3efe30a7d0e3bf4a2f4b35c98a1 --title 'Firestorm Launcher v1.1.14' --notes-file "$RUNNER_TEMP/release-notes.md" \
             dist/Firestorm-Launcher-1.1.14-macOS-Universal.zip dist/Firestorm-Launcher-1.1.14-macOS-Universal.zip.sha256
