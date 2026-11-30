@@ -1,0 +1,52 @@
+name: Build Midnight add-ons preview
+on:
+  push:
+    branches: ['build/midnight-addons-preview']
+permissions:
+  contents: read
+jobs:
+  test-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            architecture: x86_64
+          - runner: macos-15
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    name: macOS ${{ matrix.architecture }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a75709041319b19e89e07595f6b46ee5b502008a
+      - name: Test with the Firestorm DBM archive
+        run: |
+          set -euo pipefail
+          addon="$RUNNER_TEMP/firestorm-dbm.zip"
+          curl -fsSL --retry 3 --output "$addon" https://addons.launcher-cdn.firestorm-servers.com/12.0.7/DBM-Core_8737605_v1.zip
+          echo "89d56a5d95267304730441a6c3a3cda0f31568abed2aa6a81c5294cd9870de09  $addon" | shasum -a 256 -c
+          FIRESTORM_TEST_ADDON_ZIP="$addon" bash test.sh
+      - name: Build and verify Universal 2 preview
+        if: matrix.architecture == 'arm64'
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/launcher-1.1.14.zip"
+          curl -fsSL --retry 3 --output "$prior" https://github.com/kolyanok/firestorm-macos-launcher/releases/download/v1.1.14/Firestorm-Launcher-1.1.14-macOS-Universal.zip
+          echo "9ae68295e1113fed3dc516a505d9de3bb0dda152a6aa098aaff9e64a96b43c30  $prior" | shasum -a 256 -c
+          ditto -x -k "$prior" "$RUNNER_TEMP/prior-launcher"
+          payload="$RUNNER_TEMP/prior-launcher/Firestorm-Launcher/Firestorm Launcher.app/Contents/Resources"
+          FIRESTORM_CLIENT_PAYLOAD_DIR="$payload" bash build.sh
+          package=Firestorm-Launcher-1.1.15-macOS-Universal.zip
+          mv dist/Firestorm-Launcher-macOS.zip "dist/$package"
+          (cd dist && shasum -a 256 "$package" > "$package.sha256" && shasum -a 256 -c "$package.sha256")
+          unzip -tq "dist/$package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.architecture == 'arm64'
+        with:
+          name: Firestorm-Launcher-1.1.15-macOS-preview
+          path: |
+            dist/Firestorm-Launcher-1.1.15-macOS-Universal.zip
+            dist/Firestorm-Launcher-1.1.15-macOS-Universal.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
