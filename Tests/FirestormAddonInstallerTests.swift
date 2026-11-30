@@ -58,6 +58,11 @@ enum FirestormAddonInstallerTests {
         }
         try expect(try Data(contentsOf: toc) == reference, "A repeated install keeps the previous copy")
 
+        let marked = try game("Marked")
+        _ = try FirestormAddonInstaller.installArchive(at: compressed, in: marked, addonID: 12345)
+        try expect(FirestormInstalledAddons.folders(in: marked)[12345]?.count == 2,
+                   "A catalog install records the ID for every module even if the archive omitted it")
+
         let collision = try game("Collision")
         try files.createDirectory(at: addons(collision).appendingPathComponent("BETA"), withIntermediateDirectories: true)
         try rejects("case-insensitive collision in any folder blocks whole package") {
@@ -89,8 +94,10 @@ enum FirestormAddonInstallerTests {
 
         if let archive = ProcessInfo.processInfo.environment["FIRESTORM_TEST_ADDON_ZIP"] {
             let live = try game("Live")
-            let modules = try FirestormAddonInstaller.installArchive(at: URL(fileURLWithPath: archive), in: live)
+            let modules = try FirestormAddonInstaller.installArchive(at: URL(fileURLWithPath: archive), in: live, addonID: 3358)
             try expect(modules.count == 9 && modules.contains("DBM-Core"), "All nine Firestorm CDN DBM modules install")
+            try expect(FirestormInstalledAddons.folders(in: live)[3358]?.count == 9,
+                       "The real Firestorm DBM package is listed as installed")
             let liveTOC = addons(live).appendingPathComponent("DBM-Core/DBM-Core_Mainline.toc")
             try expect(try String(contentsOf: liveTOC, encoding: .utf8).contains("120007"),
                        "The real package preserves its Midnight interface declaration")

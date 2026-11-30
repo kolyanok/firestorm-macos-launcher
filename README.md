@@ -79,6 +79,8 @@ Use **Locate game…** to select a client folder containing `.fsbuild`, `Data`, 
 
 Open **Add-ons** to browse or search Firestorm's catalog for Midnight 12.0.7. Select a supported game folder in **Game**, close World of Warcraft, then select an add-on and choose **Install**. The launcher downloads the ZIP from Firestorm and installs all of its add-on folders together in `_midnight_/Interface/AddOns`. If any destination folder is already in use, the launcher leaves the existing files in place and reports the conflict.
 
+The catalog marks add-ons identified by their Firestorm or CurseForge IDs in the selected client's `.toc` files. **Remove add-on…** lists the matching folders and asks before moving them to the macOS Trash. SavedVariables and other settings in `WTF` stay in place.
+
 If an older version shows `CASInitialize() failed to create folder ../Data: Read-only file system`, update the launcher to 1.1.8 or later and click **Play**. The corrected launcher starts the existing client executable from `_midnight_`. Launch diagnostics are written to `_midnight_/Logs/GameLaunch.log`.
 
 macOS may request microphone access for WoW's optional in-game voice chat. Choose your preferred access setting in that system prompt.

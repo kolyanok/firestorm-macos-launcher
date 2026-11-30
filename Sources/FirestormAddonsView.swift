@@ -11,6 +11,8 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
         case installing(String)
         case installed(String)
         case failed(String, Error)
+        case removed(String)
+        case removalFailed(String, Error)
     }
 
     private let service = FirestormAddonService()
@@ -22,6 +24,7 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
     private let table = NSTableView()
     private let nameColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("addonName"))
     private let authorColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("addonAuthor"))
+    private let statusColumn = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("addonStatus"))
     private let previous = NSButton()
     private let pageNumber = NSTextField(labelWithString: "")
     private let next = NSButton()
@@ -29,6 +32,7 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
     private let addonDescription = NSTextField(wrappingLabelWithString: "")
     private let addonDownloads = NSTextField(labelWithString: "")
     private let installButton = NSButton()
+    private let removeButton = NSButton()
     private let installHint = NSTextField(wrappingLabelWithString: "")
     private let installStatus = NSTextField(wrappingLabelWithString: "")
 
@@ -40,9 +44,13 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
     private var loading = false
     private var catalogError: Error?
     private var installationAvailable = false
-    private var installing = false
+    private var installedIDs: Set<Int>?
+    private var modifying = false
     private var installNotice: InstallNotice?
     var installAddon: ((FirestormAddon, @escaping (Result<[String], Error>) -> Void) -> Void)? {
+        didSet { renderSelection() }
+    }
+    var removeAddon: ((FirestormAddon, @escaping (Result<Bool, Error>) -> Void) -> Void)? {
         didSet { renderSelection() }
     }
 
@@ -59,7 +67,7 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
         scroll.documentView = table
 
         let navigation = makeRow([previous, pageNumber, next])
-        let details = makeColumn([addonTitle, addonDescription, makeRow([addonDownloads, installButton]),
+        let details = makeColumn([addonTitle, addonDescription, makeRow([addonDownloads, installButton, removeButton]),
                                   installHint, installStatus], spacing: 6)
         let card = Surface(NSColor(calibratedRed: 0.09, green: 0.106, blue: 0.14, alpha: 1), radius: 12)
         pin(details, inside: card, insets: 12)
@@ -94,6 +102,24 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
         renderSelection()
     }
 
+    func setInstalledAddons(_ ids: Set<Int>?) {
+        guard installedIDs != ids else { return }
+        installedIDs = ids
+        reloadInstalledColumn()
+        renderSelection()
+    }
+
+    func clearOperationNotice() {
+        installNotice = nil
+        renderSelection()
+    }
+
+    private func reloadInstalledColumn() {
+        let count = table.numberOfRows
+        guard count > 0, let column = table.tableColumns.firstIndex(of: statusColumn) else { return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<count), columnIndexes: IndexSet(integer: column))
+    }
+
     func refreshLocalization() {
         heading.stringValue = L("Firestorm add-ons")
         table.setAccessibilityLabel(L("Firestorm add-ons"))
@@ -102,9 +128,11 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
         searchButton.title = L("Search")
         nameColumn.title = L("Add-on")
         authorColumn.title = L("Author")
+        statusColumn.title = L("Status")
         previous.title = L("Previous page")
         next.title = L("Next page")
-        installButton.title = L("Install add-on")
+        removeButton.title = L("Remove add-on…")
+        reloadInstalledColumn()
         renderCatalog()
         renderSelection()
     }
@@ -124,7 +152,9 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
         next.action = #selector(nextPage)
         installButton.target = self
         installButton.action = #selector(installSelectedAddon)
-        for button in [searchButton, previous, next, installButton] {
+        removeButton.target = self
+        removeButton.action = #selector(removeSelectedAddon)
+        for button in [searchButton, previous, next, installButton, removeButton] {
             button.bezelStyle = .rounded
         }
         spinner.style = .spinning
@@ -147,12 +177,15 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
         addonDownloads.textColor = .secondaryLabelColor
         pageNumber.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
         pageNumber.textColor = .secondaryLabelColor
-        nameColumn.width = 440
-        authorColumn.width = 215
+        nameColumn.width = 420
+        authorColumn.width = 175
+        statusColumn.width = 105
         nameColumn.minWidth = 150
         authorColumn.minWidth = 120
+        statusColumn.minWidth = 95
         table.addTableColumn(nameColumn)
         table.addTableColumn(authorColumn)
+        table.addTableColumn(statusColumn)
         table.headerView = NSTableHeaderView()
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.autoresizingMask = [.width]
@@ -252,7 +285,10 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let tableColumn, let items = page?.items, items.indices.contains(row) else { return nil }
         let item = items[row]
-        let text = tableColumn === nameColumn ? item.title : item.author
+        let text: String
+        if tableColumn === nameColumn { text = item.title }
+        else if tableColumn === authorColumn { text = item.author }
+        else { text = installedIDs?.contains(item.id) == true ? L("Installed") : "" }
         let cell: NSTableCellView
         if let reused = tableView.makeView(withIdentifier: tableColumn.identifier, owner: self) as? NSTableCellView {
             cell = reused
@@ -318,9 +354,14 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
             addonDownloads.stringValue = ""
         }
         addonDownloads.isHidden = addon == nil
-        installButton.isEnabled = addon != nil && installationAvailable && !loading && !installing && installAddon != nil
-        installHint.stringValue = L("Choose a client and close World of Warcraft to install add-ons.")
-        installHint.isHidden = installationAvailable || installing
+        let installed = addon.map { installedIDs?.contains($0.id) == true } ?? false
+        let canModify = addon != nil && installationAvailable && installedIDs != nil && !loading && !modifying
+        installButton.title = installed ? L("Installed") : L("Install add-on")
+        installButton.isEnabled = canModify && !installed && installAddon != nil
+        removeButton.isHidden = !installed
+        removeButton.isEnabled = canModify && installed && removeAddon != nil
+        installHint.stringValue = L("Choose a client and close World of Warcraft to manage add-ons.")
+        installHint.isHidden = installationAvailable || modifying
         installStatus.textColor = .secondaryLabelColor
         switch installNotice {
         case .installing(let title):
@@ -330,6 +371,11 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
         case .failed(let title, let error):
             installStatus.textColor = .systemRed
             installStatus.stringValue = LF("Could not install %@. %@", title, error.localizedDescription)
+        case .removed(let title):
+            installStatus.stringValue = LF("Moved %@ to the Trash.", title)
+        case .removalFailed(let title, let error):
+            installStatus.textColor = .systemRed
+            installStatus.stringValue = LF("Could not remove %@. %@", title, error.localizedDescription)
         case nil:
             installStatus.stringValue = ""
         }
@@ -337,17 +383,37 @@ final class FirestormAddonsView: NSView, NSTableViewDataSource, NSTableViewDeleg
     }
 
     @objc private func installSelectedAddon() {
-        guard installationAvailable, !loading, !installing, let addon = selectedAddon, let installAddon else { return }
-        installing = true
+        guard installationAvailable, !loading, !modifying, let addon = selectedAddon,
+              installedIDs?.contains(addon.id) == false, let installAddon else { return }
+        modifying = true
         installNotice = .installing(addon.title)
         renderSelection()
         installAddon(addon) { [weak self] result in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                self.installing = false
+                self.modifying = false
                 switch result {
                 case .success: self.installNotice = .installed(addon.title)
                 case .failure(let error): self.installNotice = .failed(addon.title, error)
+                }
+                self.renderSelection()
+            }
+        }
+    }
+
+    @objc private func removeSelectedAddon() {
+        guard installationAvailable, !loading, !modifying, let addon = selectedAddon,
+              installedIDs?.contains(addon.id) == true, let removeAddon else { return }
+        modifying = true
+        clearOperationNotice()
+        removeAddon(addon) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.modifying = false
+                switch result {
+                case .success(true): self.installNotice = .removed(addon.title)
+                case .success(false): break
+                case .failure(let error): self.installNotice = .removalFailed(addon.title, error)
                 }
                 self.renderSelection()
             }

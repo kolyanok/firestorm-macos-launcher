@@ -31,7 +31,7 @@ final class FirestormAddonInstaller {
                             let result = Result {
                                 try outcome.get()
                                 return try self.core.withAddonInstallation(game) {
-                                    try Self.installArchive(at: archive, in: game)
+                                    try Self.installArchive(at: archive, in: game, addonID: package.id)
                                 }
                             }
                             try? fm.removeItem(at: work)
@@ -51,7 +51,7 @@ final class FirestormAddonInstaller {
 
     /// Only this private staging tree is changed until all entries and all
     /// destination names have been verified. The caller holds the client lock.
-    static func installArchive(at archive: URL, in game: GameInstallation) throws -> [String] {
+    static func installArchive(at archive: URL, in game: GameInstallation, addonID: Int? = nil) throws -> [String] {
         let fm = FileManager.default
         let entries = try LauncherUpdateInstaller.addonArchiveEntries(at: archive)
         let names = try moduleNames(in: entries)
@@ -64,6 +64,11 @@ final class FirestormAddonInstaller {
         try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: stage) }
         try extract(entries, from: archive, to: stage)
+        if let addonID {
+            for name in names {
+                try recordAddonID(addonID, in: stage.appendingPathComponent(name, isDirectory: true))
+            }
+        }
         try LauncherCore.ensureMutablePath(addons, root: game.root)
         if !fm.fileExists(atPath: addons.path) {
             try fm.createDirectory(at: addons, withIntermediateDirectories: false)
@@ -90,6 +95,33 @@ final class FirestormAddonInstaller {
             throw error
         }
         return installed
+    }
+
+    private static func recordAddonID(_ id: Int, in folder: URL) throws {
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+        let tocs = files.filter { FirestormInstalledAddons.isTOC($0.lastPathComponent, for: folder.lastPathComponent) }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        var knownIDs = Set<Int>()
+        var stampTarget: (URL, Data)?
+        let prefix = Data("## X-Firestorm-AddonID: \(id)\n".utf8)
+        for toc in tocs {
+            guard let size = try toc.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= FirestormInstalledAddons.maxTOCBytes else { continue }
+            let data = try Data(contentsOf: toc)
+            knownIDs.formUnion(FirestormInstalledAddons.parseProjectIDs(String(decoding: data, as: UTF8.self)))
+            if stampTarget == nil && data.count <= FirestormInstalledAddons.maxTOCBytes - prefix.count {
+                stampTarget = (toc, data)
+            }
+        }
+        if knownIDs == [id] { return }
+        guard knownIDs.isEmpty, let (url, original) = stampTarget else {
+            throw LauncherFailure(L("The archive contains conflicting or unreadable add-on identification."))
+        }
+        // Retain a UTF-8 BOM, when present, at the beginning of the .toc.
+        var updated = original
+        let offset = original.starts(with: [0xef, 0xbb, 0xbf]) ? 3 : 0
+        updated.replaceSubrange(offset..<offset, with: prefix)
+        try updated.write(to: url, options: .atomic)
     }
 
     private static func moduleNames(in entries: [LauncherUpdateInstaller.ArchiveEntry]) throws -> [String] {

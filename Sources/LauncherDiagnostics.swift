@@ -30,6 +30,7 @@ struct LauncherDiagnostics {
         case resetCache = "Reset game cache"
         case removeClient = "Remove client"
         case installAddon = "Install add-on"
+        case removeAddon = "Remove add-on"
     }
 
     private static let issueLimit = 5
