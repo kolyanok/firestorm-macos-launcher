@@ -158,6 +158,8 @@ struct CoreTests {
             assertions += try RealmFixesTests.run()
             assertions += try WowheadLinksTests.run()
             assertions += try LauncherUpdateTests.run()
+            assertions += try FirestormAddonCatalogTests.run()
+            assertions += try FirestormAddonInstallerTests.run()
             try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: temporary) }
             let fixture = try Fixture(temporary.appendingPathComponent("Primary"))

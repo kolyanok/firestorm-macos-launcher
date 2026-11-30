@@ -656,6 +656,18 @@ final class LauncherCore {
         guard !Self.gameIsRunning() else { throw LauncherFailure(L("Close all running copies of World of Warcraft first.")) }
     }
 
+    func withAddonInstallation<T>(_ game: GameInstallation, _ operation: () throws -> T) throws -> T {
+        let root = game.root.standardizedFileURL
+        let lock = try acquireLock(root)
+        defer { Self.releaseLock(lock) }
+        let validated = try GameInstallation.inspect(root)
+        guard validated.root.path == root.path else {
+            throw LauncherFailure(L("The game folder changed. Review it and try again."))
+        }
+        try requireStopped()
+        return try operation()
+    }
+
     func removalTarget(for game: GameInstallation) throws -> RemovalTarget {
         let root = game.root.standardizedFileURL
         let attributes = try fm.attributesOfItem(atPath: root.path)

@@ -95,11 +95,35 @@ enum LauncherUpdateInstaller {
     /// release is a small ordinary ZIP; ZIP64, links and special files are not
     /// required and are deliberately refused.
     static func validateArchive(at archiveURL: URL) throws {
+        _ = try archiveEntries(at: archiveURL, forAddons: false)
+    }
+
+    struct ArchiveEntry {
+        let path: String
+        let isDirectory: Bool
+        let dataOffset: UInt64
+        let compressedSize: Int
+        let size: Int
+        let checksum: UInt32
+        let isDeflated: Bool
+    }
+
+    static let maximumAddonArchiveSize = 64 * 1_024 * 1_024
+
+    static func addonArchiveEntries(at archiveURL: URL) throws -> [ArchiveEntry] {
+        return try archiveEntries(at: archiveURL, forAddons: true)
+    }
+
+    private static func archiveEntries(at archiveURL: URL, forAddons: Bool) throws -> [ArchiveEntry] {
+        func invalidArchive() -> LauncherFailure {
+            forAddons ? LauncherFailure(L("The add-on archive is invalid or contains unsafe paths.")) : Self.invalidArchive()
+        }
         guard archiveURL.isFileURL else { throw invalidArchive() }
         let reader = try FileHandle(forReadingFrom: archiveURL)
         defer { try? reader.close() }
         let fileSize = try reader.seekToEnd()
-        guard fileSize >= 22, fileSize <= 512 * 1_024 * 1_024 else { throw invalidArchive() }
+        let maximumSize = forAddons ? UInt64(maximumAddonArchiveSize) : 512 * 1_024 * 1_024
+        guard fileSize >= 22, fileSize <= maximumSize else { throw invalidArchive() }
         let tailSize = Int(min(fileSize, 65_557))
         try reader.seek(toOffset: fileSize - UInt64(tailSize))
         let tail = try reader.read(upToCount: tailSize) ?? Data()
@@ -128,10 +152,12 @@ enum LauncherUpdateInstaller {
         var names = Set<String>()
         var unpacked: UInt64 = 0
         var localRanges: [Range<UInt64>] = []
+        var entries: [ArchiveEntry] = []
         for _ in 0..<count {
             guard u32(directory, position) == 0x02014b50,
                   let flags = u16(directory, position + 8), flags & 0x0041 == 0,
                   let method = u16(directory, position + 10), method == 0 || method == 8,
+                  let checksum = u32(directory, position + 16),
                   let compressed = u32(directory, position + 20), compressed != UInt32.max,
                   let uncompressed = u32(directory, position + 24), uncompressed <= 1_024 * 1_024 * 1_024,
                   let nameLength = u16(directory, position + 28), nameLength > 0,
@@ -145,25 +171,46 @@ enum LauncherUpdateInstaller {
             let end = position + 46 + Int(nameLength) + Int(extraLength) + Int(commentLength)
             guard end <= directory.count else { throw invalidArchive() }
             let nameBytes = directory.subdata(in: (position + 46)..<(position + 46 + Int(nameLength)))
-            guard let name = String(data: nameBytes, encoding: .utf8), validArchivePath(name),
-                  names.insert(name.decomposedStringWithCanonicalMapping.lowercased()).inserted else {
+            guard let name = String(data: nameBytes, encoding: .utf8) else { throw invalidArchive() }
+            let isDirectory = name.hasSuffix("/")
+            let path = isDirectory ? String(name.dropLast()) : name
+            let nameKey = forAddons ? path : name
+            guard validArchivePath(name, forAddons: forAddons),
+                  names.insert(nameKey.decomposedStringWithCanonicalMapping.lowercased()).inserted else {
                 throw invalidArchive()
             }
             let kind = (attributes >> 16) & 0xf000
             guard kind == 0 || kind == 0x4000 || kind == 0x8000,
-                  kind != 0x4000 || name.hasSuffix("/"),
-                  kind != 0x8000 || !name.hasSuffix("/") else { throw invalidArchive() }
+                  kind != 0x4000 || isDirectory,
+                  kind != 0x8000 || !isDirectory else { throw invalidArchive() }
             unpacked += UInt64(uncompressed)
-            guard unpacked <= 2 * 1_024 * 1_024 * 1_024,
+            let unpackedLimit: UInt64 = forAddons ? 256 * 1_024 * 1_024 : 2 * 1_024 * 1_024 * 1_024
+            guard unpacked <= unpackedLimit,
                   UInt64(localOffset) + 30 <= UInt64(directoryOffset) else { throw invalidArchive() }
             try reader.seek(toOffset: UInt64(localOffset))
             let local = try reader.read(upToCount: 30) ?? Data()
             guard u32(local, 0) == 0x04034b50, u16(local, 6) == flags, u16(local, 8) == method,
                   u16(local, 26) == nameLength, let localExtra = u16(local, 28) else { throw invalidArchive() }
+            if forAddons {
+                // Firestorm's packages use ordinary file headers. Keep their
+                // output bounded even if the compressed stream misstates its size.
+                guard flags == 0 || flags == 0x0800, extraLength == 0, localExtra == 0,
+                      u32(local, 14) == checksum, u32(local, 18) == compressed, u32(local, 22) == uncompressed,
+                      uncompressed <= 64 * 1_024 * 1_024,
+                      method != 0 || compressed == uncompressed,
+                      method != 8 || (uncompressed > 0 && compressed > 0),
+                      !isDirectory || (compressed == 0 && uncompressed == 0) else { throw invalidArchive() }
+            }
             let localName = try reader.read(upToCount: Int(nameLength)) ?? Data()
-            let dataEnd = UInt64(localOffset) + 30 + UInt64(nameLength) + UInt64(localExtra) + UInt64(compressed)
+            let dataOffset = UInt64(localOffset) + 30 + UInt64(nameLength) + UInt64(localExtra)
+            let dataEnd = dataOffset + UInt64(compressed)
             guard localName == nameBytes, dataEnd <= UInt64(directoryOffset) else { throw invalidArchive() }
             localRanges.append(UInt64(localOffset)..<dataEnd)
+            if forAddons {
+                entries.append(ArchiveEntry(path: path, isDirectory: isDirectory, dataOffset: dataOffset,
+                                            compressedSize: Int(compressed), size: Int(uncompressed),
+                                            checksum: checksum, isDeflated: method == 8))
+            }
             position = end
         }
         guard position == directory.count else { throw invalidArchive() }
@@ -172,16 +219,20 @@ enum LauncherUpdateInstaller {
             guard range.lowerBound >= previousEnd else { throw invalidArchive() }
             previousEnd = range.upperBound
         }
+        return entries
     }
 
-    private static func validArchivePath(_ path: String) -> Bool {
+    private static func validArchivePath(_ path: String, forAddons: Bool) -> Bool {
         guard !path.hasPrefix("/"), !path.contains("\\"),
               path.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
         var parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         if path.hasSuffix("/") { parts.removeLast() }
-        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
-              parts[0] == "Firestorm-Launcher" || parts[0] == "__MACOSX" else { return false }
-        return true
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return false }
+        if forAddons {
+            return (parts.count > 1 || path.hasSuffix("/")) && !parts[0].hasPrefix(".")
+                && parts[0] != "__MACOSX" && !path.contains(":") && parts.allSatisfy({ $0.utf8.count <= 255 })
+        }
+        return parts[0] == "Firestorm-Launcher" || parts[0] == "__MACOSX"
     }
 
     private static func u16(_ bytes: Data, _ offset: Int) -> UInt16? {
