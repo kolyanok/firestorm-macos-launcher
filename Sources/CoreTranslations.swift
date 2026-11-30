@@ -2,6 +2,9 @@ import Foundation
 
 enum CoreTranslations {
     static let russian: [String: String] = [
+        "Only a dedicated Firestorm game folder can be moved to the Trash.": "В Корзину можно переместить только отдельную папку игры Firestorm.",
+        "This folder contains other files. Use Show folder to review it in Finder.": "В этой папке есть другие файлы. Нажмите «Показать папку», чтобы просмотреть её в Finder.",
+        "The game folder changed. Review it and try again.": "Папка игры изменилась. Проверьте её и повторите попытку.",
         "A CASC object key contains a non-hexadecimal character.": "Ключ объекта CASC содержит символ, не являющийся шестнадцатеричным.",
         "A downloaded CASC object changed while storage was being created.": "Загруженный объект CASC изменился при создании хранилища.",
         "A downloaded CASC object is not a local file.": "Загруженный объект CASC не является локальным файлом.",

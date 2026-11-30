@@ -2,6 +2,14 @@ import Foundation
 
 enum InterfaceTranslations {
     static let russian: [String: String] = [
+        "Copy diagnostics": "Скопировать диагностику",
+        "Diagnostics copied.": "Диагностика скопирована.",
+        "Could not copy diagnostics.": "Не удалось скопировать диагностику.",
+        "Remove client…": "Удалить клиент…",
+        "Move this game client to the Trash?": "Переместить этот клиент игры в Корзину?",
+        "The entire game folder, including Data, settings, add-ons, and backups, will be moved to the Trash.\n\n%@": "Вся папка игры, включая Data, настройки, аддоны и резервные копии, будет перемещена в Корзину.\n\n%@",
+        "Move to Trash": "Переместить в Корзину",
+        "Game client moved to the Trash.": "Клиент игры перемещён в Корзину.",
         "Launcher updates": "Обновления лаунчера",
         "The launcher version could not be read.": "Не удалось определить версию лаунчера.",
         "GitHub returned invalid release information.": "GitHub вернул некорректные сведения о версии.",

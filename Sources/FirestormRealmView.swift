@@ -81,6 +81,14 @@ final class FirestormRealmView: NSView {
     required init?(coder: NSCoder) { fatalError() }
     deinit { refreshTimer?.invalidate() }
 
+    var diagnosticsStatus: LauncherDiagnostics.RealmStatus {
+        if loading { return .checking }
+        if failed { return .unavailable }
+        guard let realm else { return .notLoaded }
+        guard realm.isOnline else { return .offline }
+        return realm.isLocked ? .restricted : .online
+    }
+
     func reload(language: String, force: Bool = false) {
         currentLanguage = language == "ru" ? "ru" : "en"
         if force { service.invalidateCache() }

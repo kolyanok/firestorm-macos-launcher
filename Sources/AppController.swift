@@ -72,10 +72,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var installCancellation: InstallCancellation?
     private var pendingInstallDestination: URL?
     private var launchNoticeVisible = false
+    private var diagnostics = LauncherDiagnostics()
+    private var loginDiagnosticsStatus: LauncherDiagnostics.LoginStatus = .checking
     private static var coldStartHint: String { L("First launch after a starter install may take around 10 minutes, or longer on slow connections. WoW may bounce in the Dock with no window while more data downloads. Please wait.") }
     private static var defaultHint: String { L("The macOS client is included. Install downloads ~297 MB of starter data from Firestorm; more world assets stream while you play.") }
     private var play = NSButton(title: L("Play"), target: nil, action: nil)
     private var mutationButtons: [NSButton] = []
+    private var removeClientButton: NSButton?
     private let localeIDs = ["ruRU", "enUS", "enGB", "deDE", "frFR", "esES"]
     private var messages = [String]()
 
@@ -211,7 +214,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let choose = button(L("Locate game…"),#selector(choose))
         let finder = button(L("Show folder"),#selector(openFolder))
         let check = button(L("Verify"),#selector(verify))
-        let cardStack = column([row([label(L("Game client"),size:15,weight:.semibold),badge],spacing:18),path,row([choose,check,finder])],spacing:12)
+        let remove = button(L("Remove client…"), #selector(removeClient))
+        removeClientButton = remove
+        let cardStack = column([row([label(L("Game client"),size:15,weight:.semibold),badge],spacing:18),path,row([choose,check,finder]),row([remove])],spacing:12)
         pin(cardStack,in:clientCard,insets:18)
         language.removeAllItems()
         language.addItems(withTitles:[L("Russian"), L("English (US)"), L("English (UK)"), L("German"), L("French"), L("Spanish")])
@@ -220,6 +225,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         language.target = self; language.action = #selector(localeChanged)
         let actions = row([button(L("Repair client"),#selector(repair)),button(L("Create separate copy…"),#selector(clone)),button(L("Restore backup"),#selector(restore))])
         let prefs = row([label(L("Game language"),size:12,color:muted),language,button(L("Logs"),#selector(openLogs)),button(L("Reset cache"),#selector(clearCache))],spacing:12)
+        let diagnosticsButton = button(L("Copy diagnostics"), #selector(copyDiagnostics))
+        mutationButtons.removeAll { $0 === diagnosticsButton }
         status.font = .systemFont(ofSize:13,weight:.medium); status.isSelectable = true; status.maximumNumberOfLines = 3
         detail.font = .systemFont(ofSize:10); detail.textColor = muted; detail.maximumNumberOfLines = 2
         detail.stringValue = Self.defaultHint
@@ -231,7 +238,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let bottom = row([progress,play,pause],spacing:12)
         // Browsing news can extend the page without moving Play or installation
         // progress offscreen. The document remains top-aligned on small displays.
-        let main = column([row([label(L("GAMES  /  MIDNIGHT"),size:11,weight:.bold,color:muted),network],spacing:34),updates,hero,news,clientCard,actions,prefs,fixes],spacing:12)
+        let main = column([row([label(L("GAMES  /  MIDNIGHT"),size:11,weight:.bold,color:muted),network],spacing:34),updates,hero,news,clientCard,actions,prefs,diagnosticsButton,fixes],spacing:12)
         main.detachesHiddenViews = true
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -313,6 +320,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func updateButtons() {
         let controlsEnabled = !busy && !updates.isPreparing
         for b in mutationButtons { b.isEnabled = controlsEnabled }
+        removeClientButton?.isEnabled = controlsEnabled && selected != nil
         language.isEnabled = controlsEnabled
         interfaceLanguage.isEnabled = controlsEnabled
         play.isEnabled = controlsEnabled
@@ -366,21 +374,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.busy = false; self.installCancellation = nil; self.downloadBar.isHidden = true
                 switch result {
                 case .success(let installed):self.saveSelection(installed); self.badge.stringValue = L("READY TO PLAY"); self.log(L("Installed. Click Play to start Firestorm.")); self.detail.stringValue = Self.coldStartHint
-                case .failure(let error):self.badge.stringValue = L("INSTALL PAUSED"); self.log(error.localizedDescription,error:!token.isCancelled); self.detail.stringValue = L("Downloaded parts are saved. Keep the same game language and click Resume install or Install game to continue.")
+                case .failure(let error):
+                    if !token.isCancelled { self.diagnostics.record(.install, error: error) }
+                    self.badge.stringValue = L("INSTALL PAUSED")
+                    self.log(error.localizedDescription, error: !token.isCancelled)
+                    self.detail.stringValue = L("Downloaded parts are saved. Keep the same game language and click Resume install or Install game to continue.")
                 }
                 self.updateButtons()
             }
         }
     }
     @objc private func pauseInstall() { installCancellation?.cancel(); pause.isEnabled = false; log(L("Pausing… Downloaded parts will be kept.")) }
-    private func work(_ operation:@escaping (@escaping (String)->Void)throws->String,then:(()->Void)? = nil) {
+    private func work(_ diagnosticOperation: LauncherDiagnostics.Operation,
+                      _ operation:@escaping (@escaping (String)->Void)throws->String,then:(()->Void)? = nil) {
         guard !busy, !updates.isPreparing else { return }
         busy = true; updateButtons()
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result { try operation { message in DispatchQueue.main.async { self.log(message) } } }
             DispatchQueue.main.async {
                 self.busy = false
-                switch result { case .success(let message):self.log(message); then?(); case .failure(let error):self.log(error.localizedDescription,error:true) }
+                switch result {
+                case .success(let message): self.log(message); then?()
+                case .failure(let error):
+                    self.diagnostics.record(diagnosticOperation, error: error)
+                    self.log(error.localizedDescription, error: true)
+                }
                 self.updateButtons()
             }
         }
@@ -390,21 +408,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let panel = NSOpenPanel(); panel.title = L("Choose a Midnight client folder with Data and _midnight_"); panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.treatsFilePackagesAsDirectories = false
         panel.beginSheetModal(for:window) { response in
             guard response == .OK,let url = panel.url else { return }
-            do { self.saveSelection(try GameInstallation.inspect(url)); self.verify() } catch { self.log(error.localizedDescription,error:true) }
+            do { self.saveSelection(try GameInstallation.inspect(url)); self.verify() } catch {
+                self.diagnostics.record(.selectClient, error: error)
+                self.log(error.localizedDescription, error: true)
+            }
         }
     }
     @objc private func verify() {
         guard let selected else { updateButtons(); return }
         log(L("Verifying game client and launcher files…"))
         var patched = false
-        work({ _ in let result = try self.core.check(selected); patched = result.patched; return result.message },then:{
+        work(.verify, { _ in let result = try self.core.check(selected); patched = result.patched; return result.message },then:{
             self.badge.stringValue = patched ? L("READY TO PLAY") : L("SETUP REQUIRED")
         })
     }
     @objc private func repair() {
         guard let selected else { choose(); return }
         let currentLocale = locale
-        work({ progress in try self.core.prepare(selected,locale:currentLocale,progress:progress); return L("Client repaired. The Firestorm profile is ready.") },then:{self.badge.stringValue = L("READY TO PLAY")})
+        work(.repair, { progress in try self.core.prepare(selected,locale:currentLocale,progress:progress); return L("Client repaired. The Firestorm profile is ready.") },then:{self.badge.stringValue = L("READY TO PLAY")})
     }
     @objc private func clone() {
         guard let source = selected else { choose(); return }
@@ -414,13 +435,61 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard response == .OK,let destination = panel.url else { return }
             let currentLocale = self.locale
             var created:GameInstallation?
-            self.work({ progress in created = try self.core.cloneInstall(from:source,to:destination,locale:currentLocale,progress:progress); return L("Separate client installed and selected for launch.") },then:{if let created { self.saveSelection(created); self.badge.stringValue = L("READY TO PLAY") }})
+            self.work(.clone, { progress in created = try self.core.cloneInstall(from:source,to:destination,locale:currentLocale,progress:progress); return L("Separate client installed and selected for launch.") },then:{if let created { self.saveSelection(created); self.badge.stringValue = L("READY TO PLAY") }})
         }
     }
     @objc private func restore() {
         guard let selected else { return }
         let alert = NSAlert(); alert.messageText = L("Restore the previous client?"); alert.informativeText = L("This restores the game application and Firestorm settings from the latest backup. Game archives stay in place."); alert.addButton(withTitle:L("Restore")); alert.addButton(withTitle:L("Cancel"))
-        alert.beginSheetModal(for:window) { response in guard response == .alertFirstButtonReturn else { return }; self.work({ progress in try self.core.restoreLatest(selected,progress:progress); return L("Previous client and settings restored.") },then:{self.badge.stringValue = L("VERIFY CLIENT")}) }
+        alert.beginSheetModal(for:window) { response in guard response == .alertFirstButtonReturn else { return }; self.work(.restore, { progress in try self.core.restoreLatest(selected,progress:progress); return L("Previous client and settings restored.") },then:{self.badge.stringValue = L("VERIFY CLIENT")}) }
+    }
+    @objc private func removeClient() {
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil, let selected else { return }
+        guard gameProcess?.isRunning != true, game?.isTerminated != false, !LauncherCore.gameIsRunning() else {
+            log(L("Close all running copies of World of Warcraft first."), error: true)
+            return
+        }
+        let target: LauncherCore.RemovalTarget
+        do {
+            target = try core.removalTarget(for: selected)
+        } catch {
+            diagnostics.record(.removeClient, error: error)
+            log(error.localizedDescription, error: true)
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("Move this game client to the Trash?")
+        alert.informativeText = LF("The entire game folder, including Data, settings, add-ons, and backups, will be moved to the Trash.\n\n%@", target.root.path)
+        alert.addButton(withTitle: L("Cancel"))
+        let move = alert.addButton(withTitle: L("Move to Trash"))
+        move.keyEquivalent = ""
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertSecondButtonReturn,
+                  self.selected?.root == selected.root else { return }
+            self.work(.removeClient, { _ in
+                try self.core.trashClient(selected, confirmed: target)
+                return L("Game client moved to the Trash.")
+            }, then: {
+                self.selected = nil
+                self.game = nil
+                self.gameProcess = nil
+                UserDefaults.standard.removeObject(forKey: "ClientRoot")
+                self.badge.stringValue = self.pendingInstallDestination == nil ? L("NO GAME SELECTED") : L("INSTALL PAUSED")
+                self.displayPath()
+            })
+        }
+    }
+    @objc private func copyDiagnostics() {
+        let report = diagnostics.report(launcherVersion: launcherVersion, gameVersion: selected?.version,
+                                        realmStatus: realmStatus.diagnosticsStatus, loginStatus: loginDiagnosticsStatus)
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        if pasteboard.setString(report, forType: .string) {
+            log(L("Diagnostics copied."))
+        } else {
+            log(L("Could not copy diagnostics."), error: true)
+        }
     }
     @objc private func launch() {
         guard !busy, !updates.isPreparing, !launchNoticeVisible else { return }
@@ -466,7 +535,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     private func prepareAndLaunch(_ selected:GameInstallation) {
         let currentLocale = locale
-        work({ progress in try self.core.prepare(selected,locale:currentLocale,progress:progress); return L("Launching game…") },then:{self.openGame(selected)})
+        work(.prepareLaunch, { progress in try self.core.prepare(selected,locale:currentLocale,progress:progress); return L("Launching game…") },then:{self.openGame(selected)})
     }
     private func openGame(_ selected:GameInstallation) {
         let starterInstall = coldStartNoticeIdentity(for:selected) != nil
@@ -484,6 +553,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } catch {
             gameProcess = nil
             game = nil
+            diagnostics.record(.gameLaunch, error: error)
             log(error.localizedDescription,error:true)
         }
         busy = false; updateButtons()
@@ -496,6 +566,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             gameProcess = nil
             game = nil
+            if process.terminationStatus != 0 {
+                diagnostics.record(.gameExit, code: Int(process.terminationStatus))
+            }
             if !busy {
                 let status = process.terminationStatus
                 log(status == 0 ? L("The game has exited.") : LF("The game exited with code %d. Open Logs to inspect GameLaunch.log.", status), error: status != 0)
@@ -533,7 +606,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let backup = selected.product.appendingPathComponent("Cache.saved-\(UUID().uuidString)")
             try FileManager.default.moveItem(at:cache,to:backup)
             log(L("Cache reset. The previous cache folder is saved beside the game."))
-        } catch { log(error.localizedDescription,error:true) }
+        } catch {
+            diagnostics.record(.resetCache, error: error)
+            log(error.localizedDescription, error: true)
+        }
     }
     @objc private func openSite() { NSWorkspace.shared.open(URL(string:"https://firestorm-servers.com/en/welcome")!) }
     @objc private func openDownloads() { NSWorkspace.shared.open(URL(string:"https://firestorm-servers.com/en/play")!) }
@@ -554,15 +630,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             DispatchQueue.main.async {
                 guard !complete else { return }
                 switch state {
-                case .ready: complete = true; self.network.stringValue = L("●  Login endpoint reachable"); self.network.textColor = .systemGreen; c.cancel()
-                case .failed: complete = true; self.network.stringValue = L("●  Login endpoint unavailable"); self.network.textColor = muted; c.cancel()
+                case .ready: complete = true; self.loginDiagnosticsStatus = .reachable; self.network.stringValue = L("●  Login endpoint reachable"); self.network.textColor = .systemGreen; c.cancel()
+                case .failed: complete = true; self.loginDiagnosticsStatus = .unavailable; self.network.stringValue = L("●  Login endpoint unavailable"); self.network.textColor = muted; c.cancel()
                 default:break
                 }
             }
         }
         c.start(queue:DispatchQueue.global(qos:.utility))
         DispatchQueue.main.asyncAfter(deadline:.now()+6) {
-            guard !complete else { return }; complete = true; c.cancel(); self.network.stringValue = L("●  Login endpoint did not respond"); self.network.textColor = muted
+            guard !complete else { return }; complete = true; c.cancel(); self.loginDiagnosticsStatus = .timedOut; self.network.stringValue = L("●  Login endpoint did not respond"); self.network.textColor = muted
         }
     }
 }

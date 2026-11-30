@@ -102,6 +102,12 @@ struct ClientStatus {
 }
 
 final class LauncherCore {
+    struct RemovalTarget: Equatable {
+        let root: URL
+        let volumeNumber: UInt64
+        let fileNumber: UInt64
+    }
+
     struct Manifest: Codable {
         let version: String
         let files: [String: String]
@@ -649,6 +655,44 @@ final class LauncherCore {
     private func requireStopped() throws {
         guard !Self.gameIsRunning() else { throw LauncherFailure(L("Close all running copies of World of Warcraft first.")) }
     }
+
+    func removalTarget(for game: GameInstallation) throws -> RemovalTarget {
+        let root = game.root.standardizedFileURL
+        let attributes = try fm.attributesOfItem(atPath: root.path)
+        let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+        let launcher = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        guard root.resolvingSymlinksInPath().path == root.path,
+              attributes[.type] as? FileAttributeType == .typeDirectory,
+              let volume = attributes[.systemNumber] as? NSNumber,
+              let file = attributes[.systemFileNumber] as? NSNumber,
+              try root.resourceValues(forKeys: [.isVolumeKey]).isVolume == false,
+              root.path != home, !home.hasPrefix(root.path + "/"),
+              root.path != launcher, !launcher.hasPrefix(root.path + "/"),
+              !root.path.hasPrefix(launcher + "/") else {
+            throw LauncherFailure(L("Only a dedicated Firestorm game folder can be moved to the Trash."))
+        }
+        _ = try GameInstallation.inspect(root)
+        let allowedEntries: Set<String> = [
+            ".DS_Store", ".fsbuild", ".firestorm-launcher-backups", ".firestorm-launcher-state.json",
+            "Data", "_midnight_"
+        ]
+        let entries = try fm.contentsOfDirectory(atPath: root.path)
+        guard allowedEntries.isSuperset(of: entries) else {
+            throw LauncherFailure(L("This folder contains other files. Use Show folder to review it in Finder."))
+        }
+        return RemovalTarget(root: root, volumeNumber: volume.uint64Value, fileNumber: file.uint64Value)
+    }
+
+    func trashClient(_ game: GameInstallation, confirmed target: RemovalTarget) throws {
+        let lock = try acquireLock(target.root)
+        defer { Self.releaseLock(lock) }
+        try requireStopped()
+        guard try removalTarget(for: game) == target else {
+            throw LauncherFailure(L("The game folder changed. Review it and try again."))
+        }
+        try fm.trashItem(at: target.root, resultingItemURL: nil)
+    }
+
     private func stateURL(_ root: URL) -> URL { root.appendingPathComponent(".firestorm-launcher-state.json") }
     private func backupDirectory(_ root: URL, _ id: String) -> URL { root.appendingPathComponent(".firestorm-launcher-backups/\(id)", isDirectory: true) }
     private func copyBundle(_ source: URL, _ destination: URL) throws {

@@ -153,6 +153,7 @@ struct CoreTests {
             .appendingPathComponent("firestorm-launcher-tests-" + UUID().uuidString)
         do {
             try checkLocalization()
+            try checkDiagnostics()
             assertions += try NewsTests.run()
             assertions += try RealmFixesTests.run()
             assertions += try WowheadLinksTests.run()
@@ -166,6 +167,16 @@ struct CoreTests {
             try expect(try GameInstallation.inspect(game.product).root.path == game.root.path, "Inspect product folder")
             try expect(try GameInstallation.inspect(game.app).root.path == game.root.path, "Inspect app folder")
             try expect(try !core.check(game).patched, "Fresh client should not be prepared")
+            let removalTarget = try core.removalTarget(for: game)
+            try expect(removalTarget.root.path == game.root.path, "Removal targets only the selected game root")
+            let personalFile = game.root.appendingPathComponent("Unrelated.txt")
+            try write("keep this", to: personalFile)
+            try expectThrows("Refuse to remove a folder containing unrelated files") {
+                _ = try core.removalTarget(for: game)
+            }
+            try expect(fm.fileExists(atPath: personalFile.path), "Unrelated file preserved")
+            try fm.removeItem(at: personalFile)
+            try expect(try core.removalTarget(for: game) == removalTarget, "Dedicated folder retains its identity")
 
             let original = try appFingerprint(game.app)
             let originalBuild = try Data(contentsOf: game.root.appendingPathComponent(".fsbuild"))
@@ -357,5 +368,25 @@ struct CoreTests {
             fputs("FAIL: \(error)\n", stderr)
             exit(1)
         }
+    }
+
+    private static func checkDiagnostics() throws {
+        var diagnostics = LauncherDiagnostics()
+        for code in 1...5 {
+            diagnostics.record(.gameExit, code: code)
+        }
+        diagnostics.record(.gameLaunch, error: NSError(domain: NSCocoaErrorDomain, code: 4, userInfo: [
+            NSLocalizedDescriptionKey: "/Users/private@example.com/secret"
+        ]))
+        let report = diagnostics.report(launcherVersion: "1.1.14", gameVersion: nil,
+                                        realmStatus: .restricted, loginStatus: .timedOut)
+        try expect(report.contains("Launcher version: 1.1.14"), "Diagnostics show launcher version")
+        try expect(report.contains("Game build: No client selected"), "Diagnostics work without a client")
+        try expect(report.contains("Silvermoon realm: Online (restricted)") &&
+                   report.contains("Login endpoint: Timed out"), "Diagnostics separate realm and endpoint status")
+        try expect(report.contains("Start game process failed (Cocoa 4)"), "Diagnostics include a safe error code")
+        try expect(!report.contains("/Users/") && !report.contains("private@example.com"), "Diagnostics exclude error context")
+        try expect(!report.contains("Game exited with code 1") && report.contains("Game exited with code 5"),
+                   "Diagnostics retain only the five latest issues")
     }
 }
