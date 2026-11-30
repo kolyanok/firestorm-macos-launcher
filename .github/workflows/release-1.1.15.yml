@@ -1,0 +1,90 @@
+name: Build and publish Firestorm Launcher v1.1.15
+on:
+  push:
+    branches: ['release/v1.1.15-build']
+permissions:
+  contents: read
+jobs:
+  test-and-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15-intel
+            architecture: x86_64
+          - runner: macos-15
+            architecture: arm64
+    runs-on: ${{ matrix.runner }}
+    name: macOS ${{ matrix.architecture }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c49d639114c3d4f52530a2c06f79b3b3906fec7a
+      - name: Test with the Firestorm DBM archive
+        run: |
+          set -euo pipefail
+          addon="$RUNNER_TEMP/firestorm-dbm.zip"
+          curl -fsSL --retry 3 --output "$addon" https://addons.launcher-cdn.firestorm-servers.com/12.0.7/DBM-Core_8737605_v1.zip
+          echo "89d56a5d95267304730441a6c3a3cda0f31568abed2aa6a81c5294cd9870de09  $addon" | shasum -a 256 -c
+          FIRESTORM_TEST_ADDON_ZIP="$addon" bash test.sh
+      - name: Build and verify Universal 2 release
+        if: matrix.architecture == 'arm64'
+        run: |
+          set -euo pipefail
+          prior="$RUNNER_TEMP/launcher-1.1.14.zip"
+          curl -fsSL --retry 3 --output "$prior" https://github.com/kolyanok/firestorm-macos-launcher/releases/download/v1.1.14/Firestorm-Launcher-1.1.14-macOS-Universal.zip
+          echo "9ae68295e1113fed3dc516a505d9de3bb0dda152a6aa098aaff9e64a96b43c30  $prior" | shasum -a 256 -c
+          ditto -x -k "$prior" "$RUNNER_TEMP/prior-launcher"
+          payload="$RUNNER_TEMP/prior-launcher/Firestorm-Launcher/Firestorm Launcher.app/Contents/Resources"
+          FIRESTORM_CLIENT_PAYLOAD_DIR="$payload" bash build.sh
+          package=Firestorm-Launcher-1.1.15-macOS-Universal.zip
+          mv dist/Firestorm-Launcher-macOS.zip "dist/$package"
+          (cd dist && shasum -a 256 "$package" > "$package.sha256" && shasum -a 256 -c "$package.sha256")
+          unzip -tq "dist/$package"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: matrix.architecture == 'arm64'
+        with:
+          name: Firestorm-Launcher-1.1.15-release-files
+          path: |
+            dist/Firestorm-Launcher-1.1.15-macOS-Universal.zip
+            dist/Firestorm-Launcher-1.1.15-macOS-Universal.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+  publish:
+    needs: test-and-build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Firestorm-Launcher-1.1.15-release-files
+          path: dist
+      - name: Verify artifacts, merge source, and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: 0786b7834f7870cfe5d60cb6344f7911e82b1b80
+          MERGE_SHA: c49d639114c3d4f52530a2c06f79b3b3906fec7a
+        run: |
+          set -euo pipefail
+          package=Firestorm-Launcher-1.1.15-macOS-Universal.zip
+          (cd dist && sha256sum --check --strict "$package.sha256")
+          unzip -tq "dist/$package"
+          if gh release view v1.1.15 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo 'A release with this tag already exists.' >&2
+            exit 1
+          fi
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$main" != "$MERGE_SHA" ]]; then
+            [[ "$main" == "$EXPECTED_MAIN" ]]
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" -f sha="$MERGE_SHA" -F force=false --jq '.object.sha' | grep -Fx "$MERGE_SHA"
+          fi
+          cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
+          - Browse and search Firestorm's Midnight add-on catalog and install complete add-on packages into the selected game client.
+          - The catalog marks installed add-ons based on their local project IDs and refreshes after installation or removal.
+          - Remove an installed add-on by moving its folders to the macOS Trash after confirmation. Saved settings in WTF stay in place.
+          - Universal 2 for Apple Silicon and Intel on macOS 14 or later.
+          NOTES
+          gh release create v1.1.15 --repo "$GITHUB_REPOSITORY" --target "$MERGE_SHA" --title 'Firestorm Launcher v1.1.15' --notes-file "$RUNNER_TEMP/release-notes.md" \
+            "dist/$package" "dist/$package.sha256"
