@@ -6,6 +6,8 @@ An independent native launcher for **Firestorm Midnight / Silvermoon**, targetin
 > After extracting the ZIP, drag **Firestorm Launcher.app** to **Applications** in Finder, then open it from there.
 > Keep `World of Warcraft.app` inside `_midnight_` in your game folder so WoW can find its `Data` folder.
 >
+> Version **1.1.15** adds the **Add-ons** tab for Midnight. Search Firestorm's catalog, install complete packages, see which add-ons are installed, and move their folders to the Trash from the launcher.
+>
 > Version **1.1.14** adds **Copy diagnostics** and **Remove client…**. Version **1.1.13** adds automatic GitHub release checks and an update-and-restart action. Version **1.1.12** makes Wowhead references in the fixes panel clickable and preserves bold headings and class names. Version **1.1.11** adds the latest Midnight fixes and Silvermoon's live player count and realm status. Version **1.1.10** adds official Firestorm news with pictures, dates, and English/Russian titles. Version **1.1.9** adds interface language selection. Version **1.1.8** fixes `../Data: Read-only file system` after downloading the launcher and the subsequent macOS privacy-check crash during voice-chat initialization. Quit WoW and the older launcher, replace **Firestorm Launcher.app**, and click **Play** for your existing installation.
 
 This repository contains launcher and compatibility-patch source code, build metadata, and development checks. It does **not** contain the World of Warcraft application, game Data, compiled patch libraries, or release archives. The full binary release is a separate download and includes the prepared macOS game application and compatibility patch.
@@ -16,9 +18,15 @@ This repository contains launcher and compatibility-patch source code, build met
 
 One **Universal 2** package contains the launcher and prepared game client for **Intel (`x86_64`) and Apple Silicon (`arm64`)**. Requires macOS 14 or later.
 
-The macOS ZIP is available under **Assets** on the [release page](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest).
+The Universal ZIP and its SHA-256 checksum are available under **Assets** on the [release page](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest).
 
 Choose **Interface language** in the launcher to switch between **English**, **Русский**, and the system language. The interface updates immediately and remembers your choice.
+
+### Updating the launcher
+
+Open **About launcher → Check for updates…** for a manual check. If the update check reports **HTTP 403**, GitHub may be limiting unauthenticated API requests from your connection. Quit the launcher, download the latest ZIP from **Assets**, and replace **Firestorm Launcher.app** in Applications. The game folder and its add-ons remain in place.
+
+Use the same manual replacement if you installed the **1.1.15 preview**. The preview and the stable release share a version number, and the updater only offers newer versions.
 
 ## Screenshot
 
@@ -36,7 +44,7 @@ Choose **Interface language** in the launcher to switch between **English**, **�
 - Silvermoon realm status and player count from Firestorm's API, refreshed every two minutes while visible. Realm availability uses the server heartbeat; a failed request is shown as unavailable rather than zero players.
 - Starter Data downloads from Firestorm with pause and resume support.
 - Installation into a new folder or selection of an existing compatible client.
-- Search Firestorm's Midnight add-on catalog and install add-ons into the selected client.
+- Search Firestorm's Midnight add-on catalog, install complete packages, see installed status, and remove add-ons from the selected client.
 - Independent APFS cloning of existing game Data on the same volume.
 - Client verification, application backups, restoration, and legacy starter-index repair.
 - A first-launch notice explaining that startup can take around ten minutes while more data downloads.
@@ -75,15 +83,17 @@ Use **Locate game…** to select a client folder containing `.fsbuild`, `Data`, 
 
 **Remove client…** shows the selected path and asks for confirmation before moving the dedicated Firestorm game folder to the macOS Trash. Close all copies of WoW first. The whole game folder goes to the Trash, including Data, settings, add-ons, and backups. If the client root contains other files, use **Show folder** to review it in Finder.
 
-## Add-ons
-
-Open **Add-ons** to browse or search Firestorm's catalog for Midnight 12.0.7. Select a supported game folder in **Game**, close World of Warcraft, then select an add-on and choose **Install**. The launcher downloads the ZIP from Firestorm and installs all of its add-on folders together in `_midnight_/Interface/AddOns`. If any destination folder is already in use, the launcher leaves the existing files in place and reports the conflict.
-
-The catalog marks add-ons identified by their Firestorm or CurseForge IDs in the selected client's `.toc` files. **Remove add-on…** lists the matching folders and asks before moving them to the macOS Trash. SavedVariables and other settings in `WTF` stay in place.
-
 If an older version shows `CASInitialize() failed to create folder ../Data: Read-only file system`, update the launcher to 1.1.8 or later and click **Play**. The corrected launcher starts the existing client executable from `_midnight_`. Launch diagnostics are written to `_midnight_/Logs/GameLaunch.log`.
 
 macOS may request microphone access for WoW's optional in-game voice chat. Choose your preferred access setting in that system prompt.
+
+## Add-ons
+
+Select your Midnight client in **Game**, close World of Warcraft, and open **Add-ons**. Search Firestorm's catalog for **Midnight 12.0.7**, select an add-on, and click **Install add-on**. The launcher downloads the ZIP from Firestorm and installs all of its folders in `_midnight_/Interface/AddOns`. If any destination folder is already in use, the launcher leaves it in place and reports the conflict.
+
+The catalog shows **Installed** for add-ons identified by their Firestorm or CurseForge IDs in the selected client's `.toc` files. It refreshes after installation or removal. A manually installed add-on needs a recognized project ID to appear as installed.
+
+**Remove add-on…** shows the matching folders and asks for confirmation before moving them to the macOS Trash. SavedVariables and other settings in `WTF` stay in place.
 
 ## Build from source
 
@@ -110,7 +120,7 @@ FIRESTORM_CLIENT_PAYLOAD_DIR="/path/to/payload" bash build.sh "/path/to/output"
 
 Outputs are `Firestorm-Launcher/Firestorm Launcher.app` and `Firestorm-Launcher-macOS.zip`. Building compiles both launcher architectures, combines them into a Universal 2 executable, signs the launcher, packages the local payload, and includes the source files in the release archive. The payload must already include the matching client libraries for both architectures. It does not launch the game or run the development checks.
 
-`test.sh` contains optional development checks for the installation core. Run it manually only when desired; the build script does not invoke it.
+`test.sh` runs the development checks, including the installer, add-ons, update verification, and localized feeds. Run it separately from the build.
 
 The checks default to the host architecture. Use `FIRESTORM_TEST_ARCH=x86_64 bash test.sh` to run the Intel checks on an Intel Mac or through Rosetta on Apple Silicon.
 
@@ -122,7 +132,7 @@ The prepared game loads the supplied `libFirestormCertBypassX86.dylib` on Intel.
 
 ## Project status and licensing
 
-Game startup and server login have been reported working on Apple Silicon. The development suite passed 1,006 assertions on each architecture, with Intel checks running through Rosetta. Coverage includes installation, localized feeds and formatting, update metadata and checksums, and replacement-helper rollback using temporary fixtures. Preparation, file verification, backup restoration and launch-directory handling also passed through the Intel launcher under Rosetta. The Intel game client reached its login screen under Rosetta. Actual game startup and Silvermoon login on physical Intel hardware still require manual verification.
+Game startup and server login have been reported working on Apple Silicon. The v1.1.15 release checks passed **1,110 assertions on each architecture** using native Apple Silicon and Intel runners. Coverage includes installation of all nine modules in a Firestorm DBM archive, installed add-on detection, add-on removal with a test Trash, update verification, and restoration after a failed launcher replacement. The Intel game client reached its login screen under Rosetta. Game startup and Silvermoon login on physical Intel hardware still require manual verification. [v1.1.15 release checks](https://github.com/kolyanok/firestorm-macos-launcher/actions/runs/46425017095)
 
 The original project source code and documentation are licensed under **WTFPL version 2**; see [LICENSE](LICENSE). Third-party portions retain their existing license terms and notices, including the CascLib MIT notice; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The WTFPL grant does not cover Blizzard's game application, game Data, trademarks, or other third-party materials, including those in binary releases.
 
