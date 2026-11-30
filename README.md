@@ -36,6 +36,7 @@ Choose **Interface language** in the launcher to switch between **English**, **�
 - Silvermoon realm status and player count from Firestorm's API, refreshed every two minutes while visible. Realm availability uses the server heartbeat; a failed request is shown as unavailable rather than zero players.
 - Starter Data downloads from Firestorm with pause and resume support.
 - Installation into a new folder or selection of an existing compatible client.
+- Search Firestorm's Midnight add-on catalog and install add-ons into the selected client.
 - Independent APFS cloning of existing game Data on the same volume.
 - Client verification, application backups, restoration, and legacy starter-index repair.
 - A first-launch notice explaining that startup can take around ten minutes while more data downloads.
@@ -73,6 +74,12 @@ Use **Locate game…** to select a client folder containing `.fsbuild`, `Data`, 
 **Copy diagnostics** copies the launcher and game build, macOS version, launcher architecture, realm and login endpoint status, and recent launcher error categories and codes. The report contains no account details, local paths, or raw logs.
 
 **Remove client…** shows the selected path and asks for confirmation before moving the dedicated Firestorm game folder to the macOS Trash. Close all copies of WoW first. The whole game folder goes to the Trash, including Data, settings, add-ons, and backups. If the client root contains other files, use **Show folder** to review it in Finder.
+
+## Add-ons
+
+Open **Add-ons** to browse or search Firestorm's catalog for Midnight 12.0.7. Select a supported game folder in **Game**, close World of Warcraft, then select an add-on and choose **Install**. The launcher downloads the ZIP from Firestorm and installs all of its add-on folders together in `_midnight_/Interface/AddOns`. If any destination folder is already in use, the launcher leaves the existing files in place and reports the conflict.
+
+The catalog marks add-ons identified by their Firestorm or CurseForge IDs in the selected client's `.toc` files. **Remove add-on…** lists the matching folders and asks before moving them to the macOS Trash. SavedVariables and other settings in `WTF` stay in place.
 
 If an older version shows `CASInitialize() failed to create folder ../Data: Read-only file system`, update the launcher to 1.1.8 or later and click **Play**. The corrected launcher starts the existing client executable from `_midnight_`. Launch diagnostics are written to `_midnight_/Logs/GameLaunch.log`.
 

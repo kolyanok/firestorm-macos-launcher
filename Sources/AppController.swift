@@ -45,6 +45,11 @@ private final class LauncherScrollDocument: NSView {
 
 @MainActor
 final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private enum Pane: Int {
+        case game
+        case addons
+    }
+
     private var window: NSWindow!
     private var selected: GameInstallation?
     private let core = LauncherCore()
@@ -57,6 +62,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let realmStatus = FirestormRealmView(frame: .zero)
     private let fixes = FirestormFixesView(frame: .zero)
     private let updates = LauncherUpdatesView()
+    private let addons = FirestormAddonsView(frame: .zero)
+    private let addonService = FirestormAddonService()
+    private let addonInstaller = FirestormAddonInstaller()
+    private var activePane: Pane = .game
+    private var gamePane: NSScrollView?
+    private var addonInventoryRequest = UUID()
     private var path = NSTextField(wrappingLabelWithString: L("Choose an existing game folder containing Data and _midnight_."))
     private var status = NSTextField(wrappingLabelWithString: L("Install the game or choose an existing client to begin."))
     private var network = NSTextField(labelWithString: L("●  Checking login endpoint…"))
@@ -83,6 +94,17 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var messages = [String]()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        addons.installAddon = { [weak self] addon, completion in
+            guard let self else {
+                completion(.failure(LauncherFailure(L("Choose a game client to manage add-ons."))))
+                return
+            }
+            self.installAddon(addon, completion: completion)
+        }
+        addons.removeAddon = { [weak self] addon, completion in
+            guard let self else { completion(.success(false)); return }
+            self.removeAddon(addon, completion: completion)
+        }
         updates.downloadUnavailableReason = { [weak self] in
             guard let self else { return "The launcher is not ready to update." }
             return self.busy ? "Wait for the current game operation to finish, then try again." : nil
@@ -158,6 +180,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         realmStatus.removeFromSuperview()
         fixes.removeFromSuperview()
         updates.removeFromSuperview()
+        addons.removeFromSuperview()
         // Fresh controls let AppKit recreate intrinsic sizing and wrapping constraints.
         // Installation, download and running-game state live on the controller.
         path = NSTextField(wrappingLabelWithString: L("Choose an existing game folder containing Data and _midnight_."))
@@ -250,16 +273,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         document.addSubview(main)
         document.translatesAutoresizingMaskIntoConstraints = false
         main.translatesAutoresizingMaskIntoConstraints = false
+        let navigation = NSSegmentedControl(labels: [L("Game"), L("Add-ons")], trackingMode: .selectOne,
+                                            target: self, action: #selector(changePane(_:)))
+        navigation.selectedSegment = activePane.rawValue
+        navigation.translatesAutoresizingMaskIntoConstraints = false
+        navigation.setAccessibilityLabel(L("Launcher section"))
+        let pane = NSView()
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        pin(scroll, in: pane)
+        pin(addons, in: pane)
+        gamePane = scroll
         let footer = column([status,detail,downloadBar,bottom],spacing:8)
-        content.addSubview(scroll); scroll.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(navigation)
+        content.addSubview(pane)
         content.addSubview(footer); footer.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            scroll.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor,constant:28),
-            scroll.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-28),
-            scroll.topAnchor.constraint(equalTo:content.topAnchor,constant:25),
-            scroll.bottomAnchor.constraint(equalTo:footer.topAnchor,constant:-16),
-            footer.leadingAnchor.constraint(equalTo:scroll.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo:scroll.trailingAnchor),
+            pane.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor,constant:28),
+            pane.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-28),
+            navigation.leadingAnchor.constraint(equalTo:pane.leadingAnchor),
+            navigation.topAnchor.constraint(equalTo:content.topAnchor,constant:25),
+            pane.topAnchor.constraint(equalTo:navigation.bottomAnchor,constant:12),
+            pane.bottomAnchor.constraint(equalTo:footer.topAnchor,constant:-16),
+            footer.leadingAnchor.constraint(equalTo:pane.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo:pane.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo:content.bottomAnchor,constant:-22),
             document.widthAnchor.constraint(equalTo:scroll.contentView.widthAnchor),
             main.leadingAnchor.constraint(equalTo:document.leadingAnchor),
@@ -282,7 +318,38 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         realmStatus.reload(language: LauncherLocalization.language)
         fixes.reload(language: LauncherLocalization.language)
         updates.refreshLocalization()
+        addons.refreshLocalization()
+        displayPane()
         updateButtons()
+    }
+
+    @objc private func changePane(_ sender: NSSegmentedControl) {
+        guard let pane = Pane(rawValue: sender.selectedSegment) else { return }
+        activePane = pane
+        displayPane()
+    }
+
+    private func displayPane() {
+        let showsAddons = activePane == .addons
+        gamePane?.isHidden = showsAddons
+        addons.isHidden = !showsAddons
+        play.keyEquivalent = showsAddons ? "" : "\r"
+        if showsAddons { addons.loadIfNeeded() }
+        refreshInstalledAddons()
+    }
+
+    private func refreshInstalledAddons() {
+        let request = UUID()
+        addonInventoryRequest = request
+        addons.setInstalledAddons(nil)
+        guard activePane == .addons, let selected else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let ids = FirestormInstalledAddons.ids(in: selected)
+            DispatchQueue.main.async {
+                guard self.addonInventoryRequest == request else { return }
+                self.addons.setInstalledAddons(ids)
+            }
+        }
     }
 
     @objc private func interfaceLanguageChanged() {
@@ -329,8 +396,114 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pause.isHidden = installCancellation == nil
         pause.isEnabled = installCancellation != nil
         if busy { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
+        let trackedGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false
+        addons.setInstallationAvailable(controlsEnabled && selected != nil && !trackedGameIsRunning)
     }
-    private func saveSelection(_ game:GameInstallation) { pendingInstallDestination = nil; selected = game; UserDefaults.standard.set(game.root.path,forKey:"ClientRoot"); displayPath() }
+
+    private func clientForAddonChanges() throws -> GameInstallation {
+        guard let selected else {
+            throw LauncherFailure(L("Choose a game client to manage add-ons."))
+        }
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil else {
+            throw LauncherFailure(L("Wait for the current game operation to finish, then try again."))
+        }
+        guard gameProcess?.isRunning != true, game?.isTerminated != false, !LauncherCore.gameIsRunning() else {
+            throw LauncherFailure(L("Close all running copies of World of Warcraft first."))
+        }
+        return selected
+    }
+
+    private func installAddon(_ addon: FirestormAddon, completion: @escaping (Result<[String], Error>) -> Void) {
+        let selected: GameInstallation
+        do { selected = try clientForAddonChanges() }
+        catch {
+            completion(.failure(error))
+            return
+        }
+        busy = true
+        updateButtons()
+        log(LF("Installing add-on %@…", addon.title))
+        let finish: (Result<[String], Error>) -> Void = { result in
+            self.busy = false
+            switch result {
+            case .success: self.log(LF("Installed add-on %@.", addon.title))
+            case .failure(let error):
+                self.diagnostics.record(.installAddon, error: error)
+                self.log(error.localizedDescription, error: true)
+            }
+            self.refreshInstalledAddons()
+            self.updateButtons()
+            completion(result)
+        }
+        addonService.package(id: addon.id) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let package): self.addonInstaller.install(package, in: selected, completion: finish)
+                case .failure(let error): finish(.failure(error))
+                }
+            }
+        }
+    }
+
+    private func removeAddon(_ addon: FirestormAddon, completion: @escaping (Result<Bool, Error>) -> Void) {
+        let selected: GameInstallation
+        do { selected = try clientForAddonChanges() }
+        catch {
+            completion(.failure(error))
+            return
+        }
+        busy = true
+        updateButtons()
+        func finish(_ result: Result<Bool, Error>) {
+            busy = false
+            switch result {
+            case .success(true): log(LF("Moved %@ to the Trash.", addon.title))
+            case .success(false): break
+            case .failure(let error):
+                diagnostics.record(.removeAddon, error: error)
+                log(error.localizedDescription, error: true)
+            }
+            refreshInstalledAddons()
+            updateButtons()
+            completion(result)
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let outcome = Result { try FirestormAddonRemoval.target(id: addon.id, in: selected) }
+            DispatchQueue.main.async {
+                switch outcome {
+                case .failure(let error): finish(.failure(error))
+                case .success(let target):
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = LF("Remove %@?", addon.title)
+                    alert.informativeText = LF("These add-on folders will be moved to the Trash. Your settings in WTF will be kept.\n\n%@",
+                                               target.folders.map(\.lastPathComponent).joined(separator: "\n"))
+                    alert.addButton(withTitle: L("Cancel"))
+                    alert.addButton(withTitle: L("Move to Trash")).keyEquivalent = ""
+                    alert.beginSheetModal(for: self.window) { response in
+                        guard response == .alertSecondButtonReturn else { finish(.success(false)); return }
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let result = Result {
+                                try FirestormAddonRemoval.trash(target, in: selected, core: self.core)
+                                return true
+                            }
+                            DispatchQueue.main.async { finish(result) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func saveSelection(_ game: GameInstallation) {
+        pendingInstallDestination = nil
+        if selected?.root != game.root { addons.clearOperationNotice() }
+        selected = game
+        UserDefaults.standard.set(game.root.path, forKey: "ClientRoot")
+        displayPath()
+        refreshInstalledAddons()
+    }
     @objc private func chooseInstallLocation() {
         guard !busy, !updates.isPreparing else { return }
         let panel = NSSavePanel(); panel.title = L("Install Firestorm Midnight"); panel.nameFieldStringValue = "Firestorm Midnight"; panel.canCreateDirectories = true
@@ -472,6 +645,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 return L("Game client moved to the Trash.")
             }, then: {
                 self.selected = nil
+                self.addons.clearOperationNotice()
+                self.refreshInstalledAddons()
                 self.game = nil
                 self.gameProcess = nil
                 UserDefaults.standard.removeObject(forKey: "ClientRoot")
