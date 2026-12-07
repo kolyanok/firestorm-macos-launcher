@@ -1,0 +1,43 @@
+# Full data preload
+
+The feature uses the official launcher's pinned Midnight 68974 sources:
+
+- Base: `https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/full/midnight-68974.json`
+- Delta: `https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/casc-a-to-d/midnight-68974a-68974d.json`
+
+The bundled manifests are exact snapshots, checked by SHA-256. Base build config `69a0188874d19c016527bb127d596040` must chain to the supported D build `c11d132e14cdbb1ae632620aa3e61aef` and CDN config `4af4fdf8ceef1d69a3df3c5be6712a60`. A newer server build requires updating the pinned plan deliberately.
+
+Select `common`, plus `text` and `speech` matching the game language. `enGB` uses `enUS` packages because the official manifest has no enGB assets. Each part provides a filename, byte size, MD5, BLTE object count and BLTE content byte total. Names cannot contain traversal or separators. Downloads use HTTPS and validated HTTP ranges; resumable `.part` files are bounded by the manifest's exact size. A complete part is verified with MD5 before parsing or storage writes.
+
+## Container layout
+
+The format was checked against the official FirestormPatcher 2.0.37 reader and writer. All integers are little endian.
+
+| Header offset | Value |
+| --- | --- |
+| 0 | `CASCPTCH` (8 bytes) |
+| 8 | Version 1 (u32) |
+| 12 | Header size 64 (u32) |
+| 16 | TOC offset (u64) |
+| 24 | TOC byte length (u64) |
+| 32 | Total TOC entry count (u64) |
+| 40 | MD5 of TOC (16 bytes) |
+| 56 | Reserved (8 bytes) |
+
+TOC: a u32 metadata count; repeated length-prefixed UTF-8 key/value strings; a u64 entry count; then records `(kind:u8, ekey:16 bytes, offset:u64, length:u64, name:length-prefixed UTF-8)`. Records own non-overlapping payload slices before the TOC.
+
+Kind 1 is encoded BLTE game data. Kinds 2/3/4 are config/CDN indices/extra files and are ignored: Windows binaries and configuration must not replace the native macOS installation. Manifest `files`/`content` totals refer only to kind 1, while the header counts every kind. Bounds, TOC digest, record counts and data totals are checked.
+
+## Storage transaction
+
+An installation lock is shared with other client mutations. The game must be closed. The downloader prepares `.firestorm-full-download` under the selected installation and clones existing Data using APFS independent clones. Existing native indices are snapshotted, including guarded KMT updates, preserving already streamed macOS assets.
+
+Each converted part writes a separate CASC archive with native 30-byte span headers. A receipt containing SHA-256 of the archive, a digest of its mapping records and object bounds is published last. Incomplete or corrupted archives are rebuilt; completed receipts permit resuming after a pause or restart. Containers are deleted after conversion, keeping at most one downloaded container on disk. A preflight requires the full plan plus one part and headroom; snapshots preserve old archives, and duplicates are not compacted.
+
+Finalization merges existing mappings and the new archive receipts; later delta mappings take precedence. New native mapping tables are built entirely in staging. `renameatx_np(RENAME_SWAP)` exchanges the complete Data folders atomically. A failed exchange leaves the old Data active. Cleanup happens after commitment and cannot turn success into a failed download. Game application, WTF, Interface and `.fsbuild` are outside this transaction.
+
+## Verification and limits
+
+Tests cover real pinned manifest selection and chain checks, malformed containers, corrupt payload hashes, pause/cancellation checks, local CASC archive creation, native mapping preservation, receipts and atomic directory exchange. Container layout is derived from the official executable; test containers are synthetic. Full live CDN download and subsequent gameplay must also be tested before treating the feature as production validated.
+
+The official full manifest is filtered for Windows/x86_64. It supplies the shared world data but is not proof that every macOS-specific payload is available locally. Missing platform assets may still stream. The feature does not claim an offline installation.

@@ -86,10 +86,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var diagnostics = LauncherDiagnostics()
     private var loginDiagnosticsStatus: LauncherDiagnostics.LoginStatus = .checking
     private static var coldStartHint: String { L("First launch after a starter install may take around 10 minutes, or longer on slow connections. WoW may bounce in the Dock with no window while more data downloads. Please wait.") }
-    private static var defaultHint: String { L("The macOS client is included. Install downloads ~297 MB of starter data from Firestorm; more world assets stream while you play.") }
+    private static var defaultHint: String { L("The macOS client is included. Install downloads ~297 MB of starter data from Firestorm; more world assets stream while you play. Use Download full game data to preload them.") }
     private var play = NSButton(title: L("Play"), target: nil, action: nil)
     private var mutationButtons: [NSButton] = []
     private var removeClientButton: NSButton?
+    private var fullDataButton: NSButton?
+    private var pausedFullDataRoot: URL?
     private let localeIDs = ["ruRU", "enUS", "enGB", "deDE", "frFR", "esES"]
     private var messages = [String]()
 
@@ -239,7 +241,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let check = button(L("Verify"),#selector(verify))
         let remove = button(L("Remove client…"), #selector(removeClient))
         removeClientButton = remove
-        let cardStack = column([row([label(L("Game client"),size:15,weight:.semibold),badge],spacing:18),path,row([choose,check,finder]),row([remove])],spacing:12)
+        let fullData = button(L("Download full game data"), #selector(downloadFullData))
+        fullDataButton = fullData
+        let cardStack = column([row([label(L("Game client"),size:15,weight:.semibold),badge],spacing:18),path,row([choose,check,finder]),row([fullData,remove])],spacing:12)
         pin(cardStack,in:clientCard,insets:18)
         language.removeAllItems()
         language.addItems(withTitles:[L("Russian"), L("English (US)"), L("English (UK)"), L("German"), L("French"), L("Spanish")])
@@ -388,6 +392,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let controlsEnabled = !busy && !updates.isPreparing
         for b in mutationButtons { b.isEnabled = controlsEnabled }
         removeClientButton?.isEnabled = controlsEnabled && selected != nil
+        let anyGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false || LauncherCore.gameIsRunning()
+        fullDataButton?.isEnabled = controlsEnabled && selected != nil && !anyGameIsRunning
+        fullDataButton?.title = selected?.root == pausedFullDataRoot && pausedFullDataRoot != nil ? L("Resume full data download") : L("Download full game data")
+        fullDataButton?.toolTip = L("Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.")
         language.isEnabled = controlsEnabled
         interfaceLanguage.isEnabled = controlsEnabled
         play.isEnabled = controlsEnabled
@@ -557,6 +565,60 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
         }
     }
+    @objc private func downloadFullData() {
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil, let selected else { return }
+        guard gameProcess?.isRunning != true, game?.isTerminated != false, !LauncherCore.gameIsRunning() else {
+            log(L("Close all running copies of World of Warcraft first."), error: true)
+            return
+        }
+        let token = InstallCancellation()
+        installCancellation = token
+        busy = true
+        downloadBar.isHidden = false
+        downloadBar.doubleValue = 0
+        badge.stringValue = L("DOWNLOADING GAME DATA")
+        log(L("Preparing the full game data download from Firestorm…"))
+        detail.stringValue = L("This optional download can be large. Keep World of Warcraft closed until it finishes, or pause to continue later.")
+        updateButtons()
+        let currentLocale = locale
+        DispatchQueue.global(qos: .utility).async {
+            let result = Result {
+                try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token) { item in
+                    DispatchQueue.main.async {
+                        self.status.stringValue = item.message
+                        self.downloadBar.doubleValue = item.fraction
+                        let size = ByteCountFormatter.string(fromByteCount: item.completedBytes, countStyle: .file)
+                        let total = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
+                        let speed = item.bytesPerSecond > 0 ? " · " + ByteCountFormatter.string(fromByteCount: Int64(item.bytesPerSecond), countStyle: .file) + L("/s") : ""
+                        self.detail.stringValue = LF("%@ / %@%@ · Downloads resume if interrupted.", size, total, speed)
+                    }
+                }
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                self.installCancellation = nil
+                self.downloadBar.isHidden = true
+                self.badge.stringValue = L("READY TO PLAY")
+                switch result {
+                case .success:
+                    self.pausedFullDataRoot = nil
+                    self.log(L("Full game data downloaded. Click Play to start Firestorm."))
+                    self.detail.stringValue = L("The full game data for the selected language is installed. Future server updates may require more downloads.")
+                case .failure(let error):
+                    self.pausedFullDataRoot = selected.root
+                    if token.isCancelled {
+                        self.log(L("Full data download paused. Downloaded parts are saved."))
+                    } else {
+                        self.diagnostics.record(.install, error: error)
+                        self.log(error.localizedDescription, error: true)
+                    }
+                    self.detail.stringValue = L("Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.")
+                }
+                self.updateButtons()
+            }
+        }
+    }
+
     @objc private func pauseInstall() { installCancellation?.cancel(); pause.isEnabled = false; log(L("Pausing… Downloaded parts will be kept.")) }
     private func work(_ diagnosticOperation: LauncherDiagnostics.Operation,
                       _ operation:@escaping (@escaping (String)->Void)throws->String,then:(()->Void)? = nil) {

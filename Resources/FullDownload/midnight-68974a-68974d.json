@@ -1,0 +1,240 @@
+{
+  "tool": "casc-patch 1.0",
+  "created": "2026-11-21T09:39:27Z",
+  "to": { "build-config": "c11d132e14cdbb1ae632620aa3e61aef", "cdn-config": "4af4fdf8ceef1d69a3df3c5be6712a60", "build-name": "WOW-68974patch12.0.7_Retail" },
+  "from": "69a0188874d19c016527bb127d596040",
+  "tags": "Windows,x86_64,EU,deDE,enUS,esES,esMX,frFR,itIT,koKR,ptBR,ruRU,zhCN,zhTW,speech,text",
+  "part-size": 1048576000,
+  "archives": [
+    {
+      "name": "common",
+      "kind": "common",
+      "locale": null,
+      "files": 24,
+      "size": 325624985,
+      "parts": [
+        { "file": "midnight-68974a-68974d.common.001.cpatch", "size": 325624985, "md5": "0b2a96b282df2609fb224b0e88805ee5", "files": 24, "content": 324964378 }
+      ]
+    },
+    {
+      "name": "text-deDE",
+      "kind": "text",
+      "locale": "deDE",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-deDE.001.cpatch", "size": 526, "md5": "59d12db7df87c7c4cf9ee90cc17c1779", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-deDE",
+      "kind": "speech",
+      "locale": "deDE",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-deDE.001.cpatch", "size": 530, "md5": "d3380429e54018ecddfa795552e5c7f1", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-enUS",
+      "kind": "text",
+      "locale": "enUS",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-enUS.001.cpatch", "size": 526, "md5": "dce3413613859a51ec9edfc4186a0617", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-enUS",
+      "kind": "speech",
+      "locale": "enUS",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-enUS.001.cpatch", "size": 530, "md5": "dd45ac03b307b7aefa50fc7e470c1eea", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-esES",
+      "kind": "text",
+      "locale": "esES",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-esES.001.cpatch", "size": 526, "md5": "d77f02320dd91459c5e9a5733f5fdc0c", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-esES",
+      "kind": "speech",
+      "locale": "esES",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-esES.001.cpatch", "size": 530, "md5": "a88e9c9afbf00088bf2e5736ef13497f", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-esMX",
+      "kind": "text",
+      "locale": "esMX",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-esMX.001.cpatch", "size": 526, "md5": "b0fa8b6a7711056025c84c4f19313ae6", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-esMX",
+      "kind": "speech",
+      "locale": "esMX",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-esMX.001.cpatch", "size": 530, "md5": "961bb435d24cb85ec3935749f35ddf71", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-frFR",
+      "kind": "text",
+      "locale": "frFR",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-frFR.001.cpatch", "size": 526, "md5": "fecf9405a21829cb2b171edbb925b2d3", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-frFR",
+      "kind": "speech",
+      "locale": "frFR",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-frFR.001.cpatch", "size": 530, "md5": "220fff017e38b17f8710ddec18f9c864", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-itIT",
+      "kind": "text",
+      "locale": "itIT",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-itIT.001.cpatch", "size": 526, "md5": "ffe3a035af32c2b4e6301cf70bf838e9", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-itIT",
+      "kind": "speech",
+      "locale": "itIT",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-itIT.001.cpatch", "size": 530, "md5": "310f3b22fa489a3fa530db6a2e177587", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-koKR",
+      "kind": "text",
+      "locale": "koKR",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-koKR.001.cpatch", "size": 526, "md5": "b3ccca99a99a03a4e062559b77a547ad", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-koKR",
+      "kind": "speech",
+      "locale": "koKR",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-koKR.001.cpatch", "size": 530, "md5": "7d6afd48a4cfe1746721a4785f70f726", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-ptBR",
+      "kind": "text",
+      "locale": "ptBR",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-ptBR.001.cpatch", "size": 526, "md5": "200a7bfe1a235b2027525bddb690924d", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-ptBR",
+      "kind": "speech",
+      "locale": "ptBR",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-ptBR.001.cpatch", "size": 530, "md5": "b3c692dc3dbd00710f53568ab49810ba", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-ruRU",
+      "kind": "text",
+      "locale": "ruRU",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-ruRU.001.cpatch", "size": 526, "md5": "1697d63c2432601d278f59d97b31cc87", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-ruRU",
+      "kind": "speech",
+      "locale": "ruRU",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-ruRU.001.cpatch", "size": 530, "md5": "3418c3afe2a2f4fa2f4d3ff9c356e33d", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-zhCN",
+      "kind": "text",
+      "locale": "zhCN",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-zhCN.001.cpatch", "size": 526, "md5": "6ff4bc6c161dad3ffeb53a3bc8261dbd", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-zhCN",
+      "kind": "speech",
+      "locale": "zhCN",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-zhCN.001.cpatch", "size": 530, "md5": "ae33561320ceb046728cc63044bb62be", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "text-zhTW",
+      "kind": "text",
+      "locale": "zhTW",
+      "files": 0,
+      "size": 526,
+      "parts": [
+        { "file": "midnight-68974a-68974d.text-zhTW.001.cpatch", "size": 526, "md5": "9b862aee43736160378a5646b9735db0", "files": 0, "content": 0 }
+      ]
+    },
+    {
+      "name": "speech-zhTW",
+      "kind": "speech",
+      "locale": "zhTW",
+      "files": 0,
+      "size": 530,
+      "parts": [
+        { "file": "midnight-68974a-68974d.speech-zhTW.001.cpatch", "size": 530, "md5": "2814ad4fe4423e6829f983234ab11dee", "files": 0, "content": 0 }
+      ]
+    }
+  ]
+}

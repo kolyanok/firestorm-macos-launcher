@@ -711,7 +711,7 @@ final class LauncherCore {
         _ = try Self.run("/usr/bin/ditto", ["--rsrc", "--extattr", source.path, destination.path])
     }
 
-    private func acquireLock(_ root: URL) throws -> Int32 {
+    func acquireLock(_ root: URL) throws -> Int32 {
         // Locks live outside the installation so cloning can read an original
         // client without changing a single source file or requiring write access.
         let directory = fm.temporaryDirectory.appendingPathComponent("firestorm-launcher-locks", isDirectory: true)
@@ -737,7 +737,7 @@ final class LauncherCore {
         }
         return descriptor
     }
-    private static func releaseLock(_ descriptor: Int32) { _ = flock(descriptor, LOCK_UN); Darwin.close(descriptor) }
+    static func releaseLock(_ descriptor: Int32) { _ = flock(descriptor, LOCK_UN); Darwin.close(descriptor) }
 
     struct CommandResult { let status: Int32; let output: String }
     @discardableResult

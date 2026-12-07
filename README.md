@@ -87,6 +87,18 @@ If an older version shows `CASInitialize() failed to create folder ../Data: Read
 
 macOS may request microphone access for WoW's optional in-game voice chat. Choose your preferred access setting in that system prompt.
 
+## Full game data download
+
+After installing the starter client, close World of Warcraft and click **Download full game data** in the Game client card. The launcher downloads Firestorm's official full Midnight data plus the A→D content update for the pinned build. It selects shared assets and the chosen text/voice language; English (UK) uses Firestorm's English (US) asset package.
+
+Allow approximately **130 GB of downloads and 132 GB of additional free space**, depending on language. This optional operation requires **APFS**, including an APFS sparse bundle on an external drive. Existing game data is cloned into a separate staging folder, retained in the final index, and exchanged atomically only after every downloaded part passes its checksum. The macOS application, settings and add-ons are preserved. Existing and newly downloaded archives can contain duplicate assets, so final disk usage can exceed a clean full installation.
+
+The progress bar shows bytes and transfer rate. **Pause** keeps converted archives and the current partial download. Click **Download full game data** again to resume, including after restarting the launcher; keep the original language until completion. Close the game during the operation. The launcher stays open while downloading; pause before quitting.
+
+The official preload primarily covers shared world assets. Small macOS-specific or otherwise missing assets may still stream when the game runs. This does not guarantee a completely offline client.
+
+The manifests, container format, transactional storage and verification limits are described in [docs/full-data-download.md](docs/full-data-download.md).
+
 ## Add-ons
 
 Select your Midnight client in **Game**, close World of Warcraft, and open **Add-ons**. Search Firestorm's catalog for **Midnight 12.0.7**, select an add-on, and click **Install add-on**. The launcher downloads the ZIP from Firestorm and installs all of its folders in `_midnight_/Interface/AddOns`. If any destination folder is already in use, the launcher leaves it in place and reports the conflict.

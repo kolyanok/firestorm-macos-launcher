@@ -2,6 +2,17 @@ import Foundation
 
 enum InterfaceTranslations {
     static let russian: [String: String] = [
+        "Download full game data": "Скачать все данные игры",
+        "Resume full data download": "Продолжить загрузку данных",
+        "Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.": "Загрузка около 130 ГБ с Firestorm для выбранного языка. Требуются APFS и ещё около 132 ГБ свободного места. Небольшие файлы для macOS могут подгружаться во время игры. Сначала закройте World of Warcraft. Прерванную загрузку можно продолжить.",
+        "DOWNLOADING GAME DATA": "ЗАГРУЗКА ДАННЫХ ИГРЫ",
+        "Preparing the full game data download from Firestorm…": "Подготовка полной загрузки данных игры с Firestorm…",
+        "This optional download can be large. Keep World of Warcraft closed until it finishes, or pause to continue later.": "Эта дополнительная загрузка может быть большой. Не запускайте World of Warcraft до её завершения или поставьте загрузку на паузу, чтобы продолжить позже.",
+        "Full game data downloaded. Click Play to start Firestorm.": "Все данные игры загружены. Нажмите «Играть», чтобы запустить Firestorm.",
+        "The full game data for the selected language is installed. Future server updates may require more downloads.": "Все данные игры для выбранного языка установлены. Будущие обновления сервера могут потребовать дополнительной загрузки.",
+        "Full data download paused. Downloaded parts are saved.": "Полная загрузка данных приостановлена. Скачанные части сохранены.",
+        "Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.": "Нажмите «Продолжить загрузку данных». Используйте прежний язык игры, чтобы продолжить со скачанными частями.",
+        "The macOS client is included. Install downloads ~297 MB of starter data from Firestorm; more world assets stream while you play. Use Download full game data to preload them.": "Клиент macOS включён. При установке загружается около 297 МБ начальных данных Firestorm; остальные данные подгружаются во время игры. Нажмите «Скачать все данные игры», чтобы загрузить их заранее.",
         "Game": "Игра",
         "Add-ons": "Аддоны",
         "Launcher section": "Раздел лаунчера",
