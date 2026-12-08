@@ -156,6 +156,7 @@ struct CoreTests {
             try checkDiagnostics()
             assertions += try CASCFullTests.run()
             assertions += try CPatchTests.run()
+            assertions += try HTTPDownloadTests.run()
             assertions += try FullDownloadTests.run()
             assertions += try NewsTests.run()
             assertions += try RealmFixesTests.run()

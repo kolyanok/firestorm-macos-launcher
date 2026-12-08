@@ -402,7 +402,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if pendingInstallDestination != nil { play.title = installCancellation == nil ? L("Resume install") : L("Installing…") }
         else { play.title = selected == nil ? L("Install") : (gameProcess?.isRunning == true || game?.isTerminated == false ? L("Return to game") : L("Play")) }
         pause.isHidden = installCancellation == nil
-        pause.isEnabled = installCancellation != nil
+        pause.isEnabled = installCancellation.map { !$0.isCancelled } ?? false
+        pause.title = installCancellation?.isCancelled == true ? L("Pausing…") : L("Pause")
         if busy { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
         let trackedGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false
         addons.setInstallationAvailable(controlsEnabled && selected != nil && !trackedGameIsRunning)
@@ -543,6 +544,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result { try installer.install(to:target,locale:currentLocale,cancellation:token) { item in
                 DispatchQueue.main.async {
+                    guard self.installCancellation === token, !token.isCancelled else { return }
                     self.status.stringValue = item.message
                     self.downloadBar.doubleValue = item.fraction
                     let size = ByteCountFormatter.string(fromByteCount:item.completedBytes,countStyle:.file)
@@ -585,6 +587,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let result = Result {
                 try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token) { item in
                     DispatchQueue.main.async {
+                        guard self.installCancellation === token, !token.isCancelled else { return }
                         self.status.stringValue = item.message
                         self.downloadBar.doubleValue = item.fraction
                         let size = ByteCountFormatter.string(fromByteCount: item.completedBytes, countStyle: .file)
@@ -619,7 +622,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func pauseInstall() { installCancellation?.cancel(); pause.isEnabled = false; log(L("Pausing… Downloaded parts will be kept.")) }
+    @objc private func pauseInstall() {
+        guard let token = installCancellation, !token.isCancelled else { return }
+        token.cancel()
+        pause.isEnabled = false
+        pause.title = L("Pausing…")
+        log(L("Pausing… Downloaded parts will be kept."))
+    }
     private func work(_ diagnosticOperation: LauncherDiagnostics.Operation,
                       _ operation:@escaping (@escaping (String)->Void)throws->String,then:(()->Void)? = nil) {
         guard !busy, !updates.isPreparing else { return }

@@ -200,6 +200,7 @@ enum InterfaceTranslations {
         "Installed. Click Play to start Firestorm.": "Игра установлена. Нажмите «Играть», чтобы запустить Firestorm.",
         "INSTALL PAUSED": "УСТАНОВКА ПРИОСТАНОВЛЕНА",
         "Downloaded parts are saved. Keep the same game language and click Resume install or Install game to continue.": "Загруженные части сохранены. Оставьте тот же язык игры и нажмите «Продолжить установку» или «Установить игру».",
+        "Pausing…": "Приостановка…",
         "Pausing… Downloaded parts will be kept.": "Приостанавливаем загрузку… Загруженные части будут сохранены.",
         "Choose a Midnight client folder with Data and _midnight_": "Выберите папку клиента Midnight с каталогами Data и _midnight_",
         "Verifying game client and launcher files…": "Проверяем клиент игры и файлы лаунчера…",
