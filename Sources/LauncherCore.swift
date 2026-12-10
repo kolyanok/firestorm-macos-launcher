@@ -673,6 +673,13 @@ final class LauncherCore {
         let attributes = try fm.attributesOfItem(atPath: root.path)
         let home = fm.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
         let launcher = Bundle.main.bundleURL.resolvingSymlinksInPath().path
+        let protectedContainers: Set<String> = [
+            "/", "/Applications", "/Users", "/Volumes", "/Library", "/System", "/usr", "/bin", "/sbin",
+            "/private", "/private/etc", "/private/var", "/private/tmp", "/opt"
+        ]
+        let homeContainers = Set(["Desktop", "Documents", "Downloads", "Library", "Movies", "Music", "Pictures",
+                                  "Public", "Applications", "Games"].map { home + "/" + $0 })
+        let systemTrees = ["/System", "/usr", "/bin", "/sbin", "/private/etc"]
         guard root.resolvingSymlinksInPath().path == root.path,
               attributes[.type] as? FileAttributeType == .typeDirectory,
               let volume = attributes[.systemNumber] as? NSNumber,
@@ -680,29 +687,33 @@ final class LauncherCore {
               try root.resourceValues(forKeys: [.isVolumeKey]).isVolume == false,
               root.path != home, !home.hasPrefix(root.path + "/"),
               root.path != launcher, !launcher.hasPrefix(root.path + "/"),
-              !root.path.hasPrefix(launcher + "/") else {
+              !root.path.hasPrefix(launcher + "/"),
+              !protectedContainers.contains(root.path),
+              !homeContainers.contains(root.path),
+              !systemTrees.contains(where: { root.path == $0 || root.path.hasPrefix($0 + "/") }) else {
             throw LauncherFailure(L("Only a dedicated Firestorm game folder can be moved to the Trash."))
         }
-        _ = try GameInstallation.inspect(root)
-        let allowedEntries: Set<String> = [
-            ".DS_Store", ".fsbuild", ".firestorm-launcher-backups", ".firestorm-launcher-state.json",
-            "Data", "_midnight_"
-        ]
-        let entries = try fm.contentsOfDirectory(atPath: root.path)
-        guard allowedEntries.isSuperset(of: entries) else {
-            throw LauncherFailure(L("This folder contains other files. Use Show folder to review it in Finder."))
-        }
+        // The client was selected earlier. Runtime caches, full-download state,
+        // changed app/config files and even incomplete data do not change which
+        // directory the user is confirming. Only its identity and scope matter.
         return RemovalTarget(root: root, volumeNumber: volume.uint64Value, fileNumber: file.uint64Value)
     }
 
     func trashClient(_ game: GameInstallation, confirmed target: RemovalTarget) throws {
+        try trashClient(game, confirmed: target) { try fm.trashItem(at: $0, resultingItemURL: nil) }
+    }
+
+    /// Injectable Trash move keeps regression tests isolated from the user's
+    /// actual Trash. Production and tests share the lock and identity checks.
+    func trashClient(_ game: GameInstallation, confirmed target: RemovalTarget,
+                     moveToTrash: (URL) throws -> Void) throws {
         let lock = try acquireLock(target.root)
         defer { Self.releaseLock(lock) }
         try requireStopped()
         guard try removalTarget(for: game) == target else {
             throw LauncherFailure(L("The game folder changed. Review it and try again."))
         }
-        try fm.trashItem(at: target.root, resultingItemURL: nil)
+        try moveToTrash(target.root)
     }
 
     private func stateURL(_ root: URL) -> URL { root.appendingPathComponent(".firestorm-launcher-state.json") }

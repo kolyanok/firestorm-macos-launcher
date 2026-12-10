@@ -184,12 +184,66 @@ struct CoreTests {
             try expect(removalTarget.root.path == game.root.path, "Removal targets only the selected game root")
             let personalFile = game.root.appendingPathComponent("Unrelated.txt")
             try write("keep this", to: personalFile)
-            try expectThrows("Refuse to remove a folder containing unrelated files") {
-                _ = try core.removalTarget(for: game)
-            }
-            try expect(fm.fileExists(atPath: personalFile.path), "Unrelated file preserved")
+            try expect(try core.removalTarget(for: game) == removalTarget,
+                       "Extra files in the selected client do not change the removal target")
+            try expect(fm.fileExists(atPath: personalFile.path), "Removal planning never deletes extra files")
             try fm.removeItem(at: personalFile)
             try expect(try core.removalTarget(for: game) == removalTarget, "Dedicated folder retains its identity")
+
+            let removalRoot = temporary.appendingPathComponent("Changed Client")
+            try fm.copyItem(at: game.root, to: removalRoot)
+            let changedGame = try GameInstallation.inspect(removalRoot)
+            let changedTarget = try core.removalTarget(for: changedGame)
+            try write("runtime metadata changed", to: removalRoot.appendingPathComponent(".fsbuild"))
+            try write("application changed", to: changedGame.app.appendingPathComponent("Contents/Info.plist"))
+            try write("runtime cache", to: removalRoot.appendingPathComponent(".firestorm-full-download/checkpoint.json"))
+            try write("extra content", to: removalRoot.appendingPathComponent("Extra.txt"))
+            try fm.removeItem(at: removalRoot.appendingPathComponent("Data"))
+            try expect(try core.removalTarget(for: changedGame) == changedTarget,
+                       "Changed metadata/application, missing Data and full-download state remain removable")
+            let trashFixture = temporary.appendingPathComponent("Trash Fixture")
+            try core.trashClient(changedGame, confirmed: changedTarget) { source in
+                try expect(source.path == changedTarget.root.path, "Injected Trash receives exactly the confirmed client root")
+                try fm.moveItem(at: source, to: trashFixture)
+            }
+            try expect(!fm.fileExists(atPath: removalRoot.path) && fm.fileExists(atPath: trashFixture.appendingPathComponent("Extra.txt").path),
+                       "Removal moves the entire changed client, including its extra files")
+            try expect(fm.fileExists(atPath: trashFixture.appendingPathComponent(".firestorm-full-download/checkpoint.json").path),
+                       "Temporary full-download state follows the client into Trash")
+
+            let swappedRoot = temporary.appendingPathComponent("Swapped Client")
+            try fm.createDirectory(at: swappedRoot, withIntermediateDirectories: true)
+            let swappedGame = GameInstallation(root: swappedRoot, product: swappedRoot.appendingPathComponent("_midnight_"),
+                                               app: swappedRoot.appendingPathComponent("_midnight_/World of Warcraft.app"),
+                                               version: GameInstallation.supportedVersion)
+            let swappedTarget = try core.removalTarget(for: swappedGame)
+            try fm.moveItem(at: swappedRoot, to: temporary.appendingPathComponent("Original Swapped Client"))
+            try fm.createDirectory(at: swappedRoot, withIntermediateDirectories: false)
+            var unexpectedTrashCalls = 0
+            try expectThrows("A replaced root is rejected even when its contents are permitted") {
+                try core.trashClient(swappedGame, confirmed: swappedTarget) { _ in unexpectedTrashCalls += 1 }
+            }
+            try expect(unexpectedTrashCalls == 0 && fm.fileExists(atPath: swappedRoot.path),
+                       "Root replacement never reaches the Trash move")
+            let linkedRoot = temporary.appendingPathComponent("Linked Client")
+            try fm.createSymbolicLink(at: linkedRoot, withDestinationURL: swappedRoot)
+            let linkedGame = GameInstallation(root: linkedRoot, product: linkedRoot.appendingPathComponent("_midnight_"),
+                                              app: linkedRoot.appendingPathComponent("_midnight_/World of Warcraft.app"),
+                                              version: GameInstallation.supportedVersion)
+            try expectThrows("A symlink root cannot authorize client removal") { _ = try core.removalTarget(for: linkedGame) }
+            for root in [URL(fileURLWithPath: "/"), fm.homeDirectoryForCurrentUser,
+                         fm.homeDirectoryForCurrentUser.appendingPathComponent("Documents"),
+                         fm.homeDirectoryForCurrentUser.appendingPathComponent("Downloads"),
+                         fm.homeDirectoryForCurrentUser.appendingPathComponent("Games"),
+                         URL(fileURLWithPath: "/Applications"), URL(fileURLWithPath: "/System/Library"),
+                         Bundle.main.bundleURL] {
+                let unsafe = GameInstallation(root: root, product: root.appendingPathComponent("_midnight_"),
+                                              app: root.appendingPathComponent("_midnight_/World of Warcraft.app"),
+                                              version: GameInstallation.supportedVersion)
+                try expectThrows("Protected root is never a removal target: " + root.lastPathComponent) {
+                    _ = try core.removalTarget(for: unsafe)
+                }
+            }
 
             let original = try appFingerprint(game.app)
             let originalBuild = try Data(contentsOf: game.root.appendingPathComponent(".fsbuild"))

@@ -28,6 +28,18 @@ struct APFSGameVolume {
     }
 
     struct Prepared { let destination: URL; let record: Record? }
+    struct RemovalTarget: Equatable {
+        let imageURL: URL
+        let files: [URL]
+        fileprivate let record: Record
+        fileprivate let imageIdentity: RemovalIdentity
+        fileprivate let ownershipIdentity: RemovalIdentity
+    }
+    fileprivate struct RemovalIdentity: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let kind: mode_t
+    }
     struct VolumeInfo {
         let fileSystem: String
         let supportsCloning: Bool
@@ -98,6 +110,161 @@ struct APFSGameVolume {
     }
 
     static func ownershipURL(for image: URL) -> URL { image.appendingPathExtension("firestorm.json") }
+
+    /// Select only the image reserved and completed by this launcher. Game
+    /// files inside the image are deliberately not inspected for removal.
+    func removalTarget(for record: Record) throws -> RemovalTarget {
+        try validate(record)
+        try requireBackingAvailable(record.imageURL)
+        guard record.creationComplete, let uuid = record.volumeUUID, UUID(uuidString: uuid) != nil else {
+            throw removalChanged()
+        }
+        try requireCurrentOwnership(record)
+        let ownership = Self.ownershipURL(for: record.imageURL)
+        let lock = record.imageURL.appendingPathExtension("firestorm.lock")
+        try requireNoSymlinks(lock)
+        if files.fileExists(atPath: lock.path) { _ = try removalIdentity(lock, directory: false) }
+        return RemovalTarget(imageURL: record.imageURL, files: [record.imageURL, lock, ownership], record: record,
+                             imageIdentity: try removalIdentity(record.imageURL, directory: true),
+                             ownershipIdentity: try removalIdentity(ownership, directory: false))
+    }
+
+    /// The complete image is moved to the backing volume's Trash after a
+    /// normal detach. An injectable mover keeps tests out of the user's Trash.
+    func trash(_ record: Record, confirmed target: RemovalTarget,
+               moveToTrash: ((URL) throws -> URL?)? = nil) throws {
+        guard record == target.record else { throw removalChanged() }
+        guard !gameIsRunning() else {
+            throw LauncherFailure(L("Close all running copies of World of Warcraft first."))
+        }
+        let connectionLock = try recoveryLock(for: record)
+        defer { _ = flock(connectionLock, LOCK_UN); Darwin.close(connectionLock) }
+        let lock = record.imageURL.appendingPathExtension("firestorm.lock")
+        var heldLock = stat()
+        guard fstat(connectionLock, &heldLock) == 0 else { throw removalChanged() }
+        let lockIdentity = RemovalIdentity(device: heldLock.st_dev, inode: heldLock.st_ino,
+                                           kind: heldLock.st_mode & mode_t(S_IFMT))
+        func requireHeldLock() throws {
+            guard try removalIdentity(lock, directory: false) == lockIdentity else { throw removalChanged() }
+        }
+        try requireHeldLock()
+        guard try removalTarget(for: record) == target else { throw removalChanged() }
+
+        let info = try runner(["info", "-plist"])
+        guard info.status == 0 else { throw commandFailure("info", result: info) }
+        let attachment = try attachedImage(for: record.imageURL, output: info.output)
+        if attachment == nil, try cachedMountedVolume(for: record) != nil { throw removalChanged() }
+        var installationLocks: [Int32] = []
+        defer { installationLocks.reversed().forEach(LauncherCore.releaseLock) }
+        let roots = Set([record.mountPath, attachment?.mount?.path].compactMap { $0 }.map {
+            URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(record.relativeGameFolder, isDirectory: true)
+        })
+        for root in roots.sorted(by: { $0.path < $1.path }) {
+            installationLocks.append(try LauncherCore().acquireLock(root))
+        }
+        if let attachment {
+            let expected = try removalDevices(attachment, record: record)
+            let fresh = try runner(["info", "-plist"])
+            guard fresh.status == 0 else { throw commandFailure("info", result: fresh) }
+            guard let current = try attachedImage(for: record.imageURL, output: fresh.output),
+                  try removalDevices(current, record: record) == expected,
+                  current.mount == attachment.mount, !gameIsRunning(),
+                  try removalTarget(for: record) == target else { throw removalChanged() }
+            try requireHeldLock()
+            let detached = try runner(["detach", expected.whole])
+            guard detached.status == 0 else { throw commandFailure("detach", result: detached) }
+        }
+        let after = try runner(["info", "-plist"])
+        guard after.status == 0 else { throw commandFailure("info", result: after) }
+        guard try attachedImage(for: record.imageURL, output: after.output) == nil,
+              try cachedMountedVolume(for: record) == nil,
+              !gameIsRunning(), try removalTarget(for: record) == target else { throw removalChanged() }
+        try requireHeldLock()
+
+        let mover: (URL) throws -> URL? = moveToTrash ?? { url in
+            var location: NSURL?
+            try FileManager.default.trashItem(at: url, resultingItemURL: &location)
+            return location.map { $0 as URL }
+        }
+        let ownership = Self.ownershipURL(for: record.imageURL)
+        let ordered: [(URL, RemovalIdentity)] = [(record.imageURL, target.imageIdentity),
+                                                (lock, lockIdentity), (ownership, target.ownershipIdentity)]
+        var moved: [(source: URL, trash: URL?, identity: RemovalIdentity)] = []
+        do {
+            for (source, identity) in ordered {
+                // Keep the completed ownership record in place until the image
+                // and held lock are gone. A concurrent new install cannot
+                // reserve this name while deletion is partially committed.
+                try requireRemovalOwnership(record, identity: target.ownershipIdentity)
+                if source != ownership { try requireHeldLock() }
+                guard try removalIdentity(source, directory: identity.kind == mode_t(S_IFDIR)) == identity else {
+                    throw removalChanged()
+                }
+                let location = try mover(source)
+                moved.append((source, location, identity))
+            }
+        } catch {
+            var rollbackFailed = false
+            for item in moved.reversed() {
+                do {
+                    guard let location = item.trash,
+                          try removalIdentity(location, directory: item.identity.kind == mode_t(S_IFDIR)) == item.identity,
+                          renamex_np(location.path, item.source.path, UInt32(RENAME_EXCL)) == 0 else {
+                        rollbackFailed = true; continue
+                    }
+                } catch { rollbackFailed = true }
+            }
+            if rollbackFailed {
+                throw LauncherFailure(L("Some game image files could not be restored. Check the Trash and the image folder before retrying removal."))
+            }
+            throw error
+        }
+    }
+
+    private func requireRemovalOwnership(_ record: Record, identity: RemovalIdentity) throws {
+        let ownership = Self.ownershipURL(for: record.imageURL)
+        guard try removalIdentity(ownership, directory: false) == identity else { throw removalChanged() }
+        let saved = try readRecord(ownership)
+        guard saved.creationComplete, saved.identifier == record.identifier, saved.imagePath == record.imagePath,
+              saved.requestedDestinationPath == record.requestedDestinationPath,
+              saved.relativeGameFolder == record.relativeGameFolder, saved.volumeUUID == record.volumeUUID else {
+            throw removalChanged()
+        }
+    }
+
+    private func removalIdentity(_ url: URL, directory: Bool) throws -> RemovalIdentity {
+        try requireNoSymlinks(url)
+        var value = stat()
+        guard lstat(url.path, &value) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let kind = value.st_mode & mode_t(S_IFMT)
+        guard kind == mode_t(directory ? S_IFDIR : S_IFREG), value.st_uid == getuid(),
+              directory || value.st_nlink == 1 else { throw removalChanged() }
+        return RemovalIdentity(device: value.st_dev, inode: value.st_ino, kind: kind)
+    }
+
+    private func removalDevices(_ image: AttachedImage, record: Record) throws -> RecoveryDevices {
+        guard !image.hasShadow else { throw removalChanged() }
+        let whole = image.entities.filter { ($0["content-hint"] as? String) == "GUID_partition_scheme" }
+            .compactMap { $0["dev-entry"] as? String }
+        let leaf = image.entities.filter {
+            ($0["content-hint"] as? String)?.uppercased() == "41504653-0000-11AA-AA11-00306543ECAC"
+        }.compactMap { $0["dev-entry"] as? String }
+        guard whole.count == 1, leaf.count == 1, safeDevice(whole[0], leaf: false), safeDevice(leaf[0], leaf: true) else {
+            throw removalChanged()
+        }
+        if let mount = image.mount {
+            _ = try validateMount(mount, record: record, allowInitialization: false, allowReadOnly: true)
+        }
+        let bindings = image.entities.compactMap { entity -> String? in
+            guard let device = entity["dev-entry"] as? String else { return nil }
+            return device + "|" + (entity["content-hint"] as? String ?? "")
+        }.sorted()
+        return RecoveryDevices(whole: whole[0], leaf: leaf[0], bindings: bindings)
+    }
+
+    private func removalChanged() -> LauncherFailure {
+        LauncherFailure(L("The game image or its ownership changed. Review the image and try removal again."))
+    }
 
     func requiresManagedImage(at requested: URL) throws -> Bool {
         let destination = try validatedDestination(requested)
@@ -244,13 +411,14 @@ struct APFSGameVolume {
         return Prepared(destination: destination, record: record)
     }
 
-    private func validateMount(_ mount: URL, record: Record, allowInitialization: Bool) throws -> VolumeInfo {
+    private func validateMount(_ mount: URL, record: Record, allowInitialization: Bool,
+                               allowReadOnly: Bool = false) throws -> VolumeInfo {
         guard mount.isFileURL, files.fileExists(atPath: mount.path) else {
             throw LauncherFailure(L("The APFS game volume is not mounted. Reconnect the drive and try again."))
         }
         try requireNoSymlinks(mount)
         let volume = try inspectVolume(mount)
-        guard !volume.isReadOnly else {
+        guard allowReadOnly || !volume.isReadOnly else {
             throw LauncherFailure(L("The APFS game volume is mounted read-only. Reconnect it with read/write access before installing or launching the game."))
         }
         guard volume.fileSystem.lowercased() == "apfs", volume.supportsCloning,

@@ -637,6 +637,202 @@ enum APFSGameVolumeTests {
             try expect(invalid.commands.filter { $0.first == "create" }.count == 1,
                        "An invalid mount result preserves the one created image for recovery")
         }
+        // Removal exercises only fixture files and a synthetic Trash folder.
+        // The real external SSD and the user's Trash are never touched.
+        func trashMover(_ item: Fixture, moved: inout [URL]) throws -> (URL) throws -> URL? {
+            let destination = item.root.appendingPathComponent("synthetic-trash", isDirectory: true)
+            try files.createDirectory(at: destination, withIntermediateDirectories: true)
+            return { source in
+                let target = destination.appendingPathComponent(source.lastPathComponent)
+                try files.moveItem(at: source, to: target)
+                return target
+            }
+        }
+        let (removeMounted, removeMountedRecord) = try preparedFixture("remove-mounted-image")
+        let removeMountedTarget = try removeMounted.helper.removalTarget(for: removeMountedRecord)
+        let mutableClient = removeMounted.mount.appendingPathComponent(removeMountedRecord.relativeGameFolder)
+        try files.createDirectory(at: mutableClient, withIntermediateDirectories: true)
+        try Data("changed files and extra user content".utf8).write(to: mutableClient.appendingPathComponent("extra.txt"))
+        try Data("new bands".utf8).write(to: removeMountedRecord.imageURL.appendingPathComponent("changed-band"))
+        let removeMountedStart = removeMounted.commands.count
+        var movedMounted = [URL]()
+        let mountedMover = try trashMover(removeMounted, moved: &movedMounted)
+        try removeMounted.helper.trash(removeMountedRecord, confirmed: removeMountedTarget) { source in
+            movedMounted.append(source)
+            return try mountedMover(source)
+        }
+        try expect(movedMounted == removeMountedTarget.files,
+                   "Managed deletion moves the entire image, then its lock, then the ownership commit")
+        try expect(removeMountedTarget.files.allSatisfy { !files.fileExists(atPath: $0.path) },
+                   "Successful removal cleans all owned backing image files")
+        try expect(files.fileExists(atPath: removeMounted.root.appendingPathComponent("synthetic-trash/Firestorm Midnight.sparsebundle/changed-band").path),
+                   "Changed game-image contents are preserved in the recoverable Trash move")
+        try expect(removeMounted.commands.dropFirst(removeMountedStart).filter { $0.first == "detach" } == [["detach", "/dev/disk901"]],
+                   "Mounted deletion normally detaches only the exact whole image device")
+        try expect(!removeMounted.commands.dropFirst(removeMountedStart).contains(where: { $0.contains("-force") || ["create", "attach", "mountvol"].contains($0.first ?? "") }),
+                   "Removal never forces detach, reattaches, repairs or recreates an image")
+
+        let (removeDetached, removeDetachedRecord) = try preparedFixture("remove-detached-image")
+        removeDetached.attached = false
+        let removeDetachedTarget = try removeDetached.helper.removalTarget(for: removeDetachedRecord)
+        let detachedStart = removeDetached.commands.count
+        var detachedFiles = [URL]()
+        let detachedMover = try trashMover(removeDetached, moved: &detachedFiles)
+        try removeDetached.helper.trash(removeDetachedRecord, confirmed: removeDetachedTarget, moveToTrash: detachedMover)
+        try expect(!removeDetached.commands.dropFirst(detachedStart).contains(where: { $0.first == "detach" }),
+                   "An already disconnected owned image can be removed without mounting it")
+        try expect(!files.fileExists(atPath: removeDetachedRecord.imagePath), "Detached image is moved to the synthetic Trash")
+
+        let (removeReadOnly, removeReadOnlyRecord) = try preparedFixture("remove-readonly-image")
+        removeReadOnly.mountedReadOnly = true
+        let readOnlyTarget = try removeReadOnly.helper.removalTarget(for: removeReadOnlyRecord)
+        var readOnlyFiles = [URL]()
+        try removeReadOnly.helper.trash(removeReadOnlyRecord, confirmed: readOnlyTarget,
+                                        moveToTrash: trashMover(removeReadOnly, moved: &readOnlyFiles))
+        try expect(!files.fileExists(atPath: removeReadOnlyRecord.imagePath),
+                   "Read-only diagnostic mounts can be detached for owned-image removal without changing their access mode")
+
+        let (busyImage, busyImageRecord) = try preparedFixture("remove-busy-image")
+        let busyImageTarget = try busyImage.helper.removalTarget(for: busyImageRecord)
+        busyImage.detachStatus = 16
+        var busyMoveCalled = false
+        _ = try rejection("busy image detach during removal") {
+            try busyImage.helper.trash(busyImageRecord, confirmed: busyImageTarget) { _ in busyMoveCalled = true; return nil }
+        }
+        try expect(!busyMoveCalled && busyImageTarget.files.allSatisfy { files.fileExists(atPath: $0.path) },
+                   "A failed normal detach preserves the complete image, ownership and lock")
+
+        let (removeRollback, removeRollbackRecord) = try preparedFixture("remove-trash-rollback")
+        let rollbackTarget = try removeRollback.helper.removalTarget(for: removeRollbackRecord)
+        let originalOwnership = try Data(contentsOf: APFSGameVolume.ownershipURL(for: removeRollbackRecord.imageURL))
+        var rollbackMoved = [URL]()
+        let rollbackMover = try trashMover(removeRollback, moved: &rollbackMoved)
+        _ = try rejection("a failed final ownership Trash move") {
+            try removeRollback.helper.trash(removeRollbackRecord, confirmed: rollbackTarget) { source in
+                if source == APFSGameVolume.ownershipURL(for: removeRollbackRecord.imageURL) {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+                }
+                return try rollbackMover(source)
+            }
+        }
+        try expect(rollbackTarget.files.allSatisfy { files.fileExists(atPath: $0.path) },
+                   "A failed final move restores the prior image and held lock from Trash")
+        try expect(try Data(contentsOf: APFSGameVolume.ownershipURL(for: removeRollbackRecord.imageURL)) == originalOwnership,
+                   "Rollback preserves the completed ownership record byte for byte")
+        try expect(try removeRollback.helper.removalTarget(for: removeRollbackRecord) == rollbackTarget,
+                   "A fully rolled-back image retains its confirmed identity for retry")
+
+        let (removeChanged, removeChangedRecord) = try preparedFixture("remove-image-replaced")
+        let changedTarget = try removeChanged.helper.removalTarget(for: removeChangedRecord)
+        try files.moveItem(at: removeChangedRecord.imageURL, to: removeChanged.backing.appendingPathComponent("original-image"))
+        try files.createDirectory(at: removeChangedRecord.imageURL, withIntermediateDirectories: false)
+        var changedMoveCalled = false
+        _ = try rejection("image directory replaced after confirmation") {
+            try removeChanged.helper.trash(removeChangedRecord, confirmed: changedTarget) { _ in changedMoveCalled = true; return nil }
+        }
+        try expect(!changedMoveCalled, "A replacement image directory is never removed using an old confirmation")
+
+        let (removeForeign, removeForeignRecord) = try preparedFixture("remove-foreign-ownership")
+        let foreignTarget = try removeForeign.helper.removalTarget(for: removeForeignRecord)
+        let foreignOwnership = APFSGameVolume.Record(identifier: UUID().uuidString, imagePath: removeForeignRecord.imagePath,
+            requestedDestinationPath: removeForeignRecord.requestedDestinationPath, relativeGameFolder: removeForeignRecord.relativeGameFolder,
+            volumeUUID: removeForeignRecord.volumeUUID, mountPath: removeForeignRecord.mountPath, creationComplete: true)
+        try JSONEncoder().encode(foreignOwnership).write(to: APFSGameVolume.ownershipURL(for: removeForeignRecord.imageURL))
+        _ = try rejection("ownership changed after removal confirmation") {
+            try removeForeign.helper.trash(removeForeignRecord, confirmed: foreignTarget) { _ in
+                throw LauncherFailure("No foreign file should reach the Trash mover")
+            }
+        }
+        try expect(files.fileExists(atPath: removeForeignRecord.imagePath), "Foreign ownership preserves the backing image")
+
+        let (removeShadow, removeShadowRecord) = try preparedFixture("remove-shadow-attachment")
+        let shadowTarget = try removeShadow.helper.removalTarget(for: removeShadowRecord)
+        removeShadow.shadowMetadata = ["shadow-path": "/tmp/foreign-overlay.shadow"]
+        let shadowStart = removeShadow.commands.count
+        _ = try rejection("image with an attached shadow overlay") {
+            try removeShadow.helper.trash(removeShadowRecord, confirmed: shadowTarget) { _ in nil }
+        }
+        try expect(!removeShadow.commands.dropFirst(shadowStart).contains(where: { $0.first == "detach" }),
+                   "A shadow attachment is never detached as part of ordinary image removal")
+
+        let (removeWrongVolume, removeWrongVolumeRecord) = try preparedFixture("remove-wrong-volume")
+        let wrongTarget = try removeWrongVolume.helper.removalTarget(for: removeWrongVolumeRecord)
+        removeWrongVolume.mountedUUID = UUID().uuidString
+        let wrongStart = removeWrongVolume.commands.count
+        _ = try rejection("mounted image UUID changed") {
+            try removeWrongVolume.helper.trash(removeWrongVolumeRecord, confirmed: wrongTarget) { _ in nil }
+        }
+        try expect(!removeWrongVolume.commands.dropFirst(wrongStart).contains(where: { $0.first == "detach" }),
+                   "A mounted volume with the wrong UUID is never detached")
+
+        let (removeActive, removeActiveRecord) = try preparedFixture("remove-running-game")
+        let activeTarget = try removeActive.helper.removalTarget(for: removeActiveRecord)
+        removeActive.gameRunning = true
+        let activeStart = removeActive.commands.count
+        _ = try rejection("game running before image removal") {
+            try removeActive.helper.trash(removeActiveRecord, confirmed: activeTarget) { _ in nil }
+        }
+        try expect(removeActive.commands.count == activeStart, "A running game blocks removal before any disk-management command")
+
+        let (removeLateGame, removeLateGameRecord) = try preparedFixture("remove-late-game")
+        let lateTarget = try removeLateGame.helper.removalTarget(for: removeLateGameRecord)
+        removeLateGame.infoCalls = 0
+        removeLateGame.beforeInfo = { count in if count == 2 { removeLateGame.gameRunning = true } }
+        let lateStart = removeLateGame.commands.count
+        _ = try rejection("game starts immediately before removal detach") {
+            try removeLateGame.helper.trash(removeLateGameRecord, confirmed: lateTarget) { _ in nil }
+        }
+        try expect(!removeLateGame.commands.dropFirst(lateStart).contains(where: { $0.first == "detach" }),
+                   "The game guard is refreshed immediately before detaching the image")
+
+        let (removeReattached, removeReattachedRecord) = try preparedFixture("remove-concurrent-attach")
+        let reattachedTarget = try removeReattached.helper.removalTarget(for: removeReattachedRecord)
+        removeReattached.afterDetach = { removeReattached.attached = true }
+        var reattachedMoveCalled = false
+        _ = try rejection("image attached again after removal detach") {
+            try removeReattached.helper.trash(removeReattachedRecord, confirmed: reattachedTarget) { _ in reattachedMoveCalled = true; return nil }
+        }
+        try expect(!reattachedMoveCalled && files.fileExists(atPath: removeReattachedRecord.imagePath),
+                   "A concurrently reattached image is preserved before Trash moves")
+
+        let (removeLocked, removeLockedRecord) = try preparedFixture("remove-active-download-lock")
+        let lockedTarget = try removeLocked.helper.removalTarget(for: removeLockedRecord)
+        let lockedRoot = removeLocked.mount.appendingPathComponent(removeLockedRecord.relativeGameFolder)
+        let clientLock = try LauncherCore().acquireLock(lockedRoot)
+        let lockStart = removeLocked.commands.count
+        _ = try rejection("another launcher holds the image's game installation lock") {
+            try removeLocked.helper.trash(removeLockedRecord, confirmed: lockedTarget) { _ in nil }
+        }
+        LauncherCore.releaseLock(clientLock)
+        try expect(!removeLocked.commands.dropFirst(lockStart).contains(where: { $0.first == "detach" }),
+                   "An active download's installation lock blocks image detachment")
+
+        let (removeMissingLock, missingLockRecord) = try preparedFixture("remove-missing-lock-file")
+        try files.removeItem(at: missingLockRecord.imageURL.appendingPathExtension("firestorm.lock"))
+        let missingLockTarget = try removeMissingLock.helper.removalTarget(for: missingLockRecord)
+        var missingLockMoves = [URL]()
+        try removeMissingLock.helper.trash(missingLockRecord, confirmed: missingLockTarget,
+            moveToTrash: trashMover(removeMissingLock, moved: &missingLockMoves))
+        try expect(missingLockTarget.files.allSatisfy { !files.fileExists(atPath: $0.path) },
+                   "An absent lock is safely created for deletion and cleaned with the image")
+
+        let (removeLockRace, lockRaceRecord) = try preparedFixture("remove-lock-path-replaced")
+        let lockRaceTarget = try removeLockRace.helper.removalTarget(for: lockRaceRecord)
+        let lockRacePath = lockRaceRecord.imageURL.appendingPathExtension("firestorm.lock")
+        removeLockRace.infoCalls = 0
+        removeLockRace.beforeInfo = { count in
+            if count == 2 {
+                try! files.moveItem(at: lockRacePath, to: removeLockRace.backing.appendingPathComponent("held-original-lock"))
+                try! Data("replacement connection lock".utf8).write(to: lockRacePath)
+            }
+        }
+        let lockRaceStart = removeLockRace.commands.count
+        _ = try rejection("the held connection lock was replaced at its path") {
+            try removeLockRace.helper.trash(lockRaceRecord, confirmed: lockRaceTarget) { _ in nil }
+        }
+        try expect(!removeLockRace.commands.dropFirst(lockRaceStart).contains(where: { $0.first == "detach" }) &&
+                   files.fileExists(atPath: lockRaceRecord.imagePath),
+                   "A substituted lock cannot authorize detach or removal through the old held descriptor")
         return checks
     }
 

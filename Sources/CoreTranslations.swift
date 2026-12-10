@@ -12,6 +12,8 @@ enum CoreTranslations {
         "The selected client does not use the supported Firestorm data configuration.": "Конфигурация данных выбранного клиента не соответствует поддерживаемой конфигурации Firestorm.",
         "Full game data is already installed for this language.": "Все данные игры для этого языка уже установлены.",
         "Resume the full data download using its original game language.": "Продолжите полную загрузку данных с тем языком игры, который был выбран при её запуске.",
+        "The game image or its ownership changed. Review the image and try removal again.": "Образ игры или его служебные файлы были заменены. Проверьте образ и повторите удаление.",
+        "Some game image files could not be restored. Check the Trash and the image folder before retrying removal.": "Не удалось вернуть часть файлов образа игры. Проверьте Корзину и папку образа перед повторным удалением.",
         "The full download folder is not a recognized partial download.": "Не удалось распознать незавершённую загрузку в папке полной загрузки.",
         "Full game data needs approximately %@ of additional free space.": "Для полной загрузки данных игры требуется ещё около %@ свободного места.",
         "Preparing an independent copy of existing game data…": "Подготовка независимой копии существующих данных игры…",

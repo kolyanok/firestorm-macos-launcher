@@ -426,7 +426,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func updateButtons() {
         let controlsEnabled = !busy && !updates.isPreparing
         for b in mutationButtons { b.isEnabled = controlsEnabled }
-        removeClientButton?.isEnabled = controlsEnabled && selected != nil
+        removeClientButton?.isEnabled = controlsEnabled && (selected != nil || managedVolumeRecord != nil)
         let anyGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false || LauncherCore.gameIsRunning()
         let managedFullResume = managedVolumeRecord != nil && pausedFullDataRoot != nil
         let fullDataRoot = selected?.root ?? (managedVolumeRecord != nil ? managedDestination : nil)
@@ -952,11 +952,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.beginSheetModal(for:window) { response in guard response == .alertFirstButtonReturn else { return }; self.work(.restore, { progress in try self.core.restoreLatest(selected,progress:progress); return L("Previous client and settings restored.") },then:{self.badge.stringValue = L("VERIFY CLIENT")}) }
     }
     @objc private func removeClient() {
-        guard !busy, !updates.isPreparing, window.attachedSheet == nil, let selected else { return }
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil else { return }
         guard gameProcess?.isRunning != true, game?.isTerminated != false, !LauncherCore.gameIsRunning() else {
             log(L("Close all running copies of World of Warcraft first."), error: true)
             return
         }
+        if let record = managedVolumeRecord {
+            prepareImageRemoval(record)
+            return
+        }
+        guard let selected else { return }
         let target: LauncherCore.RemovalTarget
         do {
             target = try core.removalTarget(for: selected)
@@ -969,6 +974,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         alert.alertStyle = .warning
         alert.messageText = L("Move this game client to the Trash?")
         alert.informativeText = LF("The entire game folder, including Data, settings, add-ons, and backups, will be moved to the Trash.\n\n%@", target.root.path)
+            + "\n\n" + L("Changed files and additional files inside the game folder are included. Empty the Trash to free disk space.")
         alert.addButton(withTitle: L("Cancel"))
         let move = alert.addButton(withTitle: L("Move to Trash"))
         move.keyEquivalent = ""
@@ -979,17 +985,75 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 try self.core.trashClient(selected, confirmed: target)
                 return L("Game client moved to the Trash.")
             }, then: {
-                self.clearManagedVolumeSelection()
-                self.selected = nil
-                self.addons.clearOperationNotice()
-                self.refreshInstalledAddons()
-                self.game = nil
-                self.gameProcess = nil
-                UserDefaults.standard.removeObject(forKey: "ClientRoot")
-                self.badge.stringValue = self.pendingInstallDestination == nil ? L("NO GAME SELECTED") : L("INSTALL PAUSED")
-                self.displayPath()
+                self.finishClientRemoval()
             })
         }
+    }
+
+    private func prepareImageRemoval(_ record: APFSGameVolume.Record) {
+        busy = true
+        log(L("Checking the game image for removal…"))
+        updateButtons()
+        let recorder = volumeDiagnostics
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try Self.volumeHelper(recorder: recorder).removalTarget(for: record) }
+            DispatchQueue.main.async {
+                self.busy = false
+                self.updateButtons()
+                guard self.managedVolumeRecord == record else { return }
+                switch result {
+                case .failure(let error):
+                    self.diagnostics.record(.removeClient, error: error)
+                    self.log(error.localizedDescription, error: true)
+                case .success(let target): self.confirmImageRemoval(record, target: target)
+                }
+            }
+        }
+    }
+
+    private func confirmImageRemoval(_ record: APFSGameVolume.Record, target: APFSGameVolume.RemovalTarget) {
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil, managedVolumeRecord == record else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("Move the game image to the Trash?")
+        alert.informativeText = LF("The entire launcher-created APFS image, including all game data, settings, add-ons, backups and additional files inside it, will be moved to the Trash together with its ownership files.\n\n%@\n\nEmpty the Trash to free disk space.", target.imageURL.path)
+        alert.addButton(withTitle: L("Cancel"))
+        alert.addButton(withTitle: L("Move to Trash")).keyEquivalent = ""
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertSecondButtonReturn, self.managedVolumeRecord == record else { return }
+            let recorder = self.volumeDiagnostics
+            self.work(.removeClient, { _ in
+                do {
+                    try recorder.operation("remove_image") {
+                        try Self.volumeHelper(recorder: recorder).trash(record, confirmed: target)
+                    }
+                } catch {
+                    let mounted = Self.managedMountIsAvailable(record)
+                    DispatchQueue.main.async {
+                        if !mounted, self.managedVolumeRecord == record { self.markManagedVolumeUnavailable() }
+                    }
+                    throw error
+                }
+                return L("Game image and ownership files moved to the Trash.")
+            }, then: {
+                UserDefaults.standard.set(record.requestedDestinationPath, forKey: "InstallDestination")
+                self.finishClientRemoval()
+            })
+        }
+    }
+
+    private func finishClientRemoval() {
+        clearManagedVolumeSelection()
+        selected = nil
+        pendingInstallDestination = nil
+        pausedFullDataRoot = nil
+        addons.clearOperationNotice()
+        refreshInstalledAddons()
+        game = nil
+        gameProcess = nil
+        UserDefaults.standard.removeObject(forKey: "ClientRoot")
+        badge.stringValue = L("NO GAME SELECTED")
+        displayPath()
     }
     @objc private func copyDiagnostics() {
         guard let record = managedVolumeRecord, !preparingVolume else {

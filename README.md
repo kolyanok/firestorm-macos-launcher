@@ -6,6 +6,8 @@ An independent native launcher for **Firestorm Midnight / Silvermoon**, targetin
 > After extracting the ZIP, drag **Firestorm Launcher.app** to **Applications** in Finder, then open it from there.
 > Keep `World of Warcraft.app` inside `_midnight_` in your game folder so WoW can find its `Data` folder.
 >
+> Version **1.1.16** adds optional full game-data downloads with pause/resume, parallel verification and persistent diagnostics. External drives can use an automatically created APFS game image. **Remove client…** also removes that image and its launcher metadata, and accepts changed game files.
+>
 > Version **1.1.15** adds the **Add-ons** tab for Midnight. Search Firestorm's catalog, install complete packages, see which add-ons are installed, and move their folders to the Trash from the launcher.
 >
 > Version **1.1.14** adds **Copy diagnostics** and **Remove client…**. Version **1.1.13** adds automatic GitHub release checks and an update-and-restart action. Version **1.1.12** makes Wowhead references in the fixes panel clickable and preserves bold headings and class names. Version **1.1.11** adds the latest Midnight fixes and Silvermoon's live player count and realm status. Version **1.1.10** adds official Firestorm news with pictures, dates, and English/Russian titles. Version **1.1.9** adds interface language selection. Version **1.1.8** fixes `../Data: Read-only file system` after downloading the launcher and the subsequent macOS privacy-check crash during voice-chat initialization. Quit WoW and the older launcher, replace **Firestorm Launcher.app**, and click **Play** for your existing installation.
@@ -14,7 +16,7 @@ This repository contains launcher and compatibility-patch source code, build met
 
 ## Download
 
-**Full data download testing:** [v1.1.16-preview.8](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.8) keeps download diagnostics outside the game image, refreshes disconnected-volume state, and lets a saved managed installation reconnect before resuming. It also includes parallel archive verification, same-session checksum reuse, automatic external-drive setup, guarded image reconnection, space-check and memory fixes. This is a pre-release; automatic updates continue using stable releases.
+**Current release:** [v1.1.16](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16) includes full game-data downloads, external-drive setup, reconnectable paused downloads, parallel archive verification, persistent diagnostics and complete managed-image removal. Stable automatic updates offer this release to older launcher versions.
 
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 
@@ -83,7 +85,7 @@ Use **Locate game…** to select a client folder containing `.fsbuild`, `Data`, 
 
 **Copy diagnostics** copies the launcher and game build, macOS version, launcher architecture, realm and login endpoint status, and recent launcher error categories and codes. The report contains no account details, local paths, or raw logs.
 
-**Remove client…** shows the selected path and asks for confirmation before moving the dedicated Firestorm game folder to the macOS Trash. Close all copies of WoW first. The whole game folder goes to the Trash, including Data, settings, add-ons, and backups. If the client root contains other files, use **Show folder** to review it in Finder.
+**Remove client…** shows the selected path and asks for confirmation before moving it to the macOS Trash. Close all copies of WoW first. For a launcher-created APFS image, the entire sparsebundle and its ownership/lock sidecars go to the Trash after a normal image detach. The backing drive stays connected. Other installations move only the selected game folder. All files inside the selected folder or image are included, even if the game files changed or additional files were added. The launcher checks the selected directory/image identity rather than validating game contents. Empty the Trash to reclaim disk space.
 
 If an older version shows `CASInitialize() failed to create folder ../Data: Read-only file system`, update the launcher to 1.1.8 or later and click **Play**. The corrected launcher starts the existing client executable from `_midnight_`. Launch diagnostics are written to `_midnight_/Logs/GameLaunch.log`.
 

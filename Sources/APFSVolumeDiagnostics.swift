@@ -83,7 +83,7 @@ final class APFSVolumeDiagnostics: @unchecked Sendable {
     }
 
     static func safeStage(_ stage: String) -> String {
-        ["prepare", "remount", "create", "info", "attach", "mountvol", "detach"].contains(stage) ? stage : "unknown"
+        ["prepare", "remount", "create", "info", "attach", "mountvol", "detach", "remove_image"].contains(stage) ? stage : "unknown"
     }
 
     private static func failure(_ error: Error, fallbackStage: String) -> (stage: String, code: Int, domain: String) {
