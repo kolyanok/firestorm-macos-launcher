@@ -57,3 +57,18 @@ Repeated Foundation file reads in one long background task previously retained a
 ### Optional large archive smoke test
 
 Run `bash Tests/stress-test.sh` on macOS to exercise a synthetic part with the reported common.100 scale: 6252 unique BLTE objects and 1,046,199,199 content bytes. It requires at least 3.5 GB of temporary free space, writes approximately 2.1 GB temporarily and removes its fixtures on exit. A 256 MiB RSS watchdog stops an unexpected runaway before it grows without bound. The test verifies the full container MD5, parser totals, interrupted CASC write cleanup, committed SHA-256 receipts, cancellation without losing a committed archive, resume verification and all 16 final mapping tables. It does not contact Firestorm or modify installed game data.
+
+
+## External SSDs and disk-space checks
+
+Free-space checks sample the selected installation volume using the ordinary available-capacity value, the important-usage estimate and `statfs` user-available blocks. Zero from the important-usage API no longer masks a positive ordinary or filesystem value. Negative/unavailable measurements remain unknown; known full volumes still fail the preflight. This same helper supplies the starter installer, full-download preflight and diagnostic heartbeat. On the reported exFAT SSD the important-usage API returned zero while the ordinary value and `statfs` both reported approximately 178 GB free.
+
+Full data staging requires APFS file cloning. The launcher now reports an unsupported volume before beginning full staging. An external exFAT SSD can hold a writable APFS sparse bundle; mount it and choose a game folder inside the mounted APFS volume. The outer SSD does not need reformatting. The sparse bundle grows with stored data: both its virtual capacity and the actual free space on its backing SSD must accommodate the download.
+
+For the reported SSD with about 166 GiB free, a 160 GiB image can be created and mounted manually with macOS's built-in utility:
+
+```sh
+hdiutil create -size 160g -fs APFS -type SPARSEBUNDLE -volname FirestormGames -attach "/Volumes/Untitled/mid/FirestormGames.sparsebundle"
+```
+
+This creates a new image file without overwriting an existing image or formatting the SSD. Select `/Volumes/FirestormGames/Firestorm Midnight` as the installation folder. Mount the image again before later launches. If another volume already uses the name, use the actual mount point printed by `hdiutil`.

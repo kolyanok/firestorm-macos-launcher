@@ -14,7 +14,7 @@ This repository contains launcher and compatibility-patch source code, build met
 
 ## Download
 
-**Full data download testing:** [v1.1.16-preview.3](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.3) fixes growing temporary memory during long downloads and adds persistent progress/resource diagnostics. This is a pre-release; automatic updates continue using stable releases.
+**Full data download testing:** [v1.1.16-preview.4](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.4) fixes false low-space errors on external volumes, growing temporary memory during long downloads, and adds persistent progress/resource diagnostics. This is a pre-release; automatic updates continue using stable releases.
 
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 

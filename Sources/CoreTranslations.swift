@@ -2,6 +2,8 @@ import Foundation
 
 enum CoreTranslations {
     static let russian: [String: String] = [
+        "Could not determine free space on the selected installation volume.": "Не удалось определить свободное место на выбранном диске для установки.",
+        "Full data download requires an APFS game volume. On exFAT, mount an APFS disk image and install the game inside it.": "Для полной загрузки нужен игровой том APFS. На диске exFAT создайте и подключите образ APFS, затем установите игру внутрь него.",
         "The full download manifests do not match the supported game build.": "Манифесты полной загрузки не соответствуют поддерживаемой сборке игры.",
         "The full download manifest is missing the selected language.": "В манифесте полной загрузки отсутствует выбранный язык.",
         "The full download manifest contains an invalid archive.": "Манифест полной загрузки содержит некорректный архив.",

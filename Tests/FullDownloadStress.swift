@@ -4,7 +4,7 @@
 //   -module-cache-path /tmp/firestorm-full-stress-cache \
 //   Sources/Localization.swift Sources/InterfaceTranslations.swift Sources/CoreTranslations.swift \
 //   Sources/LauncherCore.swift Sources/CASCStorage.swift Sources/CleanInstaller.swift Sources/HTTPDownload.swift \
-//   Sources/CPatchArchive.swift Sources/FullDownloadTrace.swift Sources/FullClientDownloader.swift \
+//   Sources/CPatchArchive.swift Sources/VolumeCapacity.swift Sources/FullDownloadTrace.swift Sources/FullClientDownloader.swift \
 //   Tests/FullDownloadStress.swift -o /tmp/FirestormFullDownloadStress
 // /tmp/FirestormFullDownloadStress
 import Foundation

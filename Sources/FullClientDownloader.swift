@@ -155,6 +155,11 @@ final class FullClientDownloader {
                            completedBytes: plan.totalBytes, totalBytes: plan.totalBytes, bytesPerSecond: 0))
             return
         }
+        trace.phase("check_volume")
+        if let values = try? root.resourceValues(forKeys: [.volumeSupportsFileCloningKey]),
+           values.volumeSupportsFileCloning == false {
+            throw LauncherFailure(L("Full data download requires an APFS game volume. On exFAT, mount an APFS disk image and install the game inside it."))
+        }
         let stage = root.appendingPathComponent(".firestorm-full-download", isDirectory: true)
         try LauncherCore.ensureMutablePath(stage, root: root)
         try files.createDirectory(at: stage, withIntermediateDirectories: true,
@@ -183,8 +188,9 @@ final class FullClientDownloader {
         if !checkpoint.snapshotReady {
             trace.phase("prepare_snapshot")
             try cancellation.check()
-            let available = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-                .volumeAvailableCapacityForImportantUsage ?? 0
+            guard let available = VolumeCapacity.availableBytes(at: root) else {
+                throw LauncherFailure(L("Could not determine free space on the selected installation volume."))
+            }
             guard available >= plan.requiredFreeBytes else {
                 throw LauncherFailure(LF("Full game data needs approximately %@ of additional free space.",
                                         ByteCountFormatter.string(fromByteCount: plan.requiredFreeBytes, countStyle: .file)))

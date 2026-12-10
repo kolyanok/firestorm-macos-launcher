@@ -15,6 +15,6 @@ xcrun swiftc -O -parse-as-library -swift-version 5 -target "$architecture-apple-
   "$project/Sources/Localization.swift" "$project/Sources/InterfaceTranslations.swift" "$project/Sources/CoreTranslations.swift" \
   "$project/Sources/LauncherCore.swift" "$project/Sources/CASCStorage.swift" \
   "$project/Sources/CleanInstaller.swift" "$project/Sources/HTTPDownload.swift" \
-  "$project/Sources/CPatchArchive.swift" "$project/Sources/FullDownloadTrace.swift" "$project/Sources/FullClientDownloader.swift" \
+  "$project/Sources/CPatchArchive.swift" "$project/Sources/VolumeCapacity.swift" "$project/Sources/FullDownloadTrace.swift" "$project/Sources/FullClientDownloader.swift" \
   "$project/Tests/FullDownloadStress.swift" -o "$build/FullDownloadStress"
 /usr/bin/arch "-$architecture" "$build/FullDownloadStress"

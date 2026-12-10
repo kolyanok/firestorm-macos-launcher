@@ -145,8 +145,7 @@ final class FullDownloadTrace: @unchecked Sendable {
         state.residentBytes = memory.resident
         state.physicalFootprintBytes = memory.footprint
         state.peakResidentBytes = max(state.peakResidentBytes, memory.resident)
-        state.freeBytes = (try? root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage) ?? -1
+        state.freeBytes = VolumeCapacity.availableBytes(at: root) ?? -1
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
