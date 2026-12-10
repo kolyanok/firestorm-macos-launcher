@@ -100,3 +100,13 @@ Starter and full-download operations now hold a scoped idle-system-sleep asserti
 
 
 Automatic reconnect regression tests cover the exact whole-image device and source path, writable/readonly/shadow/ownership guards, mounted-state and game-activity races, cancellation, failed detach/reattach, one-cycle limits and the operation lock. Tests use injected commands; the observed live recovery was performed manually with the same normal detach/attach primitives, without filesystem repair or image recreation.
+
+## Resume verification performance
+
+Saved archive checksum checks run in a bounded read-only worker pool: two workers on external or unclassified volumes, up to four on internal volumes, limited by available CPUs and archive count. The workers join before any download, archive replacement or index publication begins. Pause stops queued checks and waits for active reads to exit safely. Each worker uses bounded read buffers and scoped autorelease pools.
+
+The verification phase shows checked bytes, completed archive count, worker count and aggregate throughput. Its byte total is the existing local CASC archives, rather than the entire network-download plan. Diagnostics record the parallel phase and aggregate progress. Device/read errors stop the operation and preserve stored archives; fully read archives with invalid receipts or checksums can be rebuilt.
+
+A verified archive produces a small in-memory token binding its directory, archive number and both archive/receipt identities (device, inode, size, modification and change timestamps with nanosecond precision). Finalization reparses the compact receipt but skips a second payload hash only if both identities still match before and after that parsing. Any change falls back to a full checksum pass. Tokens contain no retained object-entry arrays and are never saved across launches: restarting still verifies every saved archive. Newly written archives are checked before their downloaded container is removed, and their same-session tokens can also be reused at finalization.
+
+Parallel hashing cannot exceed the backing SSD's sustained throughput; an image over an external filesystem may remain limited by storage I/O. The optional `Tests/verification-benchmark.sh` uses synthetic temporary archives to compare one, two and four workers and token reuse. Cached local results do not establish external-drive performance.

@@ -158,6 +158,7 @@ struct CoreTests {
             assertions += try CPatchTests.run()
             assertions += try HTTPDownloadTests.run()
             assertions += try FullDownloadTests.run()
+            assertions += try FullArchiveVerifierTests.run()
             assertions += try FullDownloadTraceTests.run()
             assertions += try VolumeCapacityTests.run()
             assertions += try APFSGameVolumeTests.run()

@@ -36,7 +36,7 @@ enum CASCStorage {
         let length: UInt64
     }
 
-    private struct Entry {
+    fileprivate struct Entry {
         let key: [UInt8]
         let offset: UInt64
         let length: UInt32
@@ -62,6 +62,46 @@ enum CASCStorage {
     }
 
     private static let receiptMagic = Data("FSCASC01".utf8)
+
+    /// An in-memory proof of a complete checksum pass. Never persisted: a new
+    /// download session must read and hash every resumed archive again.
+    struct VerifiedArchive {
+        fileprivate let directory: URL
+        fileprivate let number: Int
+        fileprivate let archive: FileFingerprint
+        fileprivate let receipt: FileFingerprint
+
+        fileprivate init(directory: URL, number: Int, archive: FileFingerprint,
+                         receipt: FileFingerprint) {
+            self.directory = directory; self.number = number
+            self.archive = archive; self.receipt = receipt
+        }
+    }
+
+    fileprivate struct FileFingerprint: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let size: off_t
+        let modifiedSeconds: Int
+        let modifiedNanoseconds: Int
+        let changedSeconds: Int
+        let changedNanoseconds: Int
+
+        init(_ file: URL) throws {
+            var value = stat()
+            guard lstat(file.path, &value) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+            guard value.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG) else {
+                throw LauncherFailure(L("A full-download archive receipt is not a regular file."))
+            }
+            device = value.st_dev; inode = value.st_ino; size = value.st_size
+            modifiedSeconds = value.st_mtimespec.tv_sec
+            modifiedNanoseconds = value.st_mtimespec.tv_nsec
+            changedSeconds = value.st_ctimespec.tv_sec
+            changedNanoseconds = value.st_ctimespec.tv_nsec
+        }
+    }
 
     /// Each verified patch part becomes one independent local archive. Its
     /// receipt is published last and is the resumable transaction boundary.
@@ -96,8 +136,44 @@ enum CASCStorage {
         // Foundation's file reads return autoreleased buffers on macOS. The
         // caller can run hundreds of these checks in a single background job.
         autoreleasepool {
-            (try? readReceipt(in: directory, number: number, cancellation: cancellation, progress: progress)) != nil
+            (try? verifiedArchive(in: directory, number: number, cancellation: cancellation, progress: progress)) != nil
         }
+    }
+
+    static func verifiedArchive(in directory: URL, number: Int,
+                                cancellation: InstallCancellation? = nil,
+                                progress: ((UInt64, UInt64) -> Void)? = nil) throws -> VerifiedArchive {
+        try readVerifiedReceipt(in: directory, number: number, cancellation: cancellation, progress: progress).0
+    }
+
+    private static func readVerifiedReceipt(in directory: URL, number: Int,
+                                            cancellation: InstallCancellation? = nil,
+                                            progress: ((UInt64, UInt64) -> Void)? = nil) throws -> (VerifiedArchive, [Entry]) {
+        try autoreleasepool {
+            try cancellation?.check()
+            guard (0..<1024).contains(number) else { throw LauncherFailure(L("Invalid full-download CASC archive.")) }
+            let directory = directory.standardizedFileURL
+            let archiveURL = directory.appendingPathComponent(String(format: "data.%03d", number))
+            let receiptURL = directory.appendingPathComponent(String(format: ".firestorm-archive-%03d.entries", number))
+            let archiveBefore = try FileFingerprint(archiveURL)
+            let receiptBefore = try FileFingerprint(receiptURL)
+            let entries = try readReceipt(in: directory, number: number, cancellation: cancellation, progress: progress)
+            try cancellation?.check()
+            guard try FileFingerprint(archiveURL) == archiveBefore,
+                  try FileFingerprint(receiptURL) == receiptBefore else {
+                throw LauncherFailure(L("A completed full-download CASC archive changed during verification."))
+            }
+            return (VerifiedArchive(directory: directory, number: number,
+                                    archive: archiveBefore, receipt: receiptBefore), entries)
+        }
+    }
+
+    private static func tokenIsCurrent(_ token: VerifiedArchive, in directory: URL, number: Int) -> Bool {
+        guard token.directory == directory.standardizedFileURL, token.number == number else { return false }
+        let archiveURL = directory.appendingPathComponent(String(format: "data.%03d", number))
+        let receiptURL = directory.appendingPathComponent(String(format: ".firestorm-archive-%03d.entries", number))
+        return (try? FileFingerprint(archiveURL)) == token.archive &&
+               (try? FileFingerprint(receiptURL)) == token.receipt
     }
 
     static func nextArchiveNumber(in directory: URL) throws -> Int {
@@ -265,7 +341,18 @@ enum CASCStorage {
         let receiptURL = directory.appendingPathComponent(String(format: ".firestorm-archive-%03d.entries", number))
         try LauncherCore.ensureMutablePath(archiveURL, root: directory)
         try LauncherCore.ensureMutablePath(receiptURL, root: directory)
-        if archiveIsComplete(in: directory, number: number, cancellation: cancellation) { return }
+        do {
+            _ = try verifiedArchive(in: directory, number: number, cancellation: cancellation)
+            return
+        } catch is LauncherFailure {
+            // An invalid or unfinished transaction may be rebuilt below.
+        } catch let error as NSError where error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT) {
+            // A missing archive or receipt is an unfinished transaction.
+        } catch {
+            // Device/permission failures are not evidence of bad content.
+            // Preserve the existing transaction instead of deleting it.
+            throw error
+        }
         // A cancelled checksum check is not evidence of a damaged archive.
         // Preserve the committed archive and receipt until resume can verify.
         try cancellation.check()
@@ -387,7 +474,8 @@ enum CASCStorage {
 
     private static func readReceipt(in directory: URL, number: Int,
                                     cancellation: InstallCancellation? = nil,
-                                    progress: ((UInt64, UInt64) -> Void)? = nil) throws -> [Entry] {
+                                    progress: ((UInt64, UInt64) -> Void)? = nil,
+                                    verifyArchiveChecksum: Bool = true) throws -> [Entry] {
         guard (0..<1024).contains(number) else { throw LauncherFailure(L("Invalid full-download CASC archive.")) }
         let files = FileManager.default
         let receiptURL = directory.appendingPathComponent(String(format: ".firestorm-archive-%03d.entries", number))
@@ -410,28 +498,30 @@ enum CASCStorage {
               Data(Insecure.MD5.hash(data: bytes.dropFirst(72))) == bytes[24..<40] else {
             throw LauncherFailure(L("Incomplete full-download CASC archive receipt."))
         }
-        let handle = try FileHandle(forReadingFrom: archiveURL)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        var checked: UInt64 = 0
-        var lastProgress = Date.distantPast
-        progress?(0, size)
-        while true {
-            let read = try autoreleasepool { () throws -> Int in
-                try cancellation?.check()
-                guard let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty else { return 0 }
-                hasher.update(data: chunk)
-                return chunk.count
+        if verifyArchiveChecksum {
+            let handle = try FileHandle(forReadingFrom: archiveURL)
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            var checked: UInt64 = 0
+            var lastProgress = Date.distantPast
+            progress?(0, size)
+            while true {
+                let read = try autoreleasepool { () throws -> Int in
+                    try cancellation?.check()
+                    guard let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty else { return 0 }
+                    hasher.update(data: chunk)
+                    return chunk.count
+                }
+                if read == 0 { break }
+                checked += UInt64(read)
+                if checked == size || Date().timeIntervalSince(lastProgress) >= 1 {
+                    progress?(checked, size)
+                    lastProgress = Date()
+                }
             }
-            if read == 0 { break }
-            checked += UInt64(read)
-            if checked == size || Date().timeIntervalSince(lastProgress) >= 1 {
-                progress?(checked, size)
-                lastProgress = Date()
+            guard checked == size, Data(hasher.finalize()) == bytes[40..<72] else {
+                throw LauncherFailure(L("A completed full-download CASC archive failed its checksum."))
             }
-        }
-        guard Data(hasher.finalize()) == bytes[40..<72] else {
-            throw LauncherFailure(L("A completed full-download CASC archive failed its checksum."))
         }
         var entries = [Entry]()
         entries.reserveCapacity(Int(count))
@@ -455,6 +545,7 @@ enum CASCStorage {
     /// All archive transactions must have completed before mapping tables are
     /// published. An exact repeated EKey uses the later part (the patch).
     static func finalizeArchives(in directory: URL, numbers: [Int], cancellation: InstallCancellation,
+                                 verifiedArchives: [Int: VerifiedArchive] = [:],
                                  progress: ((Int, Int) -> Void)? = nil) throws {
         guard Set(numbers).count == numbers.count, !numbers.isEmpty else {
             throw LauncherFailure(L("Invalid full-download CASC archive list."))
@@ -465,7 +556,21 @@ enum CASCStorage {
             try autoreleasepool {
                 try cancellation.check()
                 progress?(archiveIndex, numbers.count + 16)
-                for (index, entry) in try readReceipt(in: directory, number: number, cancellation: cancellation).enumerated() {
+                let entries: [Entry]
+                if let token = verifiedArchives[number], tokenIsCurrent(token, in: directory, number: number) {
+                    let cached = try readReceipt(in: directory, number: number, cancellation: cancellation,
+                                                 verifyArchiveChecksum: false)
+                    // Receipt parsing is cheap, but both identities must still
+                    // match afterwards before reusing the payload checksum.
+                    if tokenIsCurrent(token, in: directory, number: number) {
+                        entries = cached
+                    } else {
+                        entries = try readVerifiedReceipt(in: directory, number: number, cancellation: cancellation).1
+                    }
+                } else {
+                    entries = try readVerifiedReceipt(in: directory, number: number, cancellation: cancellation).1
+                }
+                for (index, entry) in entries.enumerated() {
                     if index % 4096 == 0 { try cancellation.check() }
                     let prefix = Data(entry.key.prefix(9))
                     if let previous = entriesByPrefix[prefix], previous.key.count == 16, previous.key != entry.key {

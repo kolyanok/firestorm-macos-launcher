@@ -78,6 +78,7 @@ enum CoreTranslations {
         "CASC storage requires a local folder and at least one downloaded object.": "Для хранилища CASC нужны локальная папка и хотя бы один загруженный объект.",
         "Cannot lock the installation folder.": "Не удалось заблокировать папку установки.",
         "Checking %@…": "Проверка — %@…",
+        "Checking saved archives — %d/%d (%d workers)…": "Проверка архивов — %d/%d (потоков: %d)…",
         "Checksum mismatch: %@.": "Контрольная сумма не совпадает — %@.",
         "Choose a local game folder.": "Выберите локальную папку игры.",
         "Choose a local installation folder.": "Выберите локальную папку установки.",

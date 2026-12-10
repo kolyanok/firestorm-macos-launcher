@@ -46,6 +46,61 @@ enum CASCFullTests {
         try CASCStorage.writeArchive(in: directory, number: 1, source: source, objects: [span], cancellation: token)
         try expect(CASCStorage.archiveIsComplete(in: directory, number: 1), "A corrupt staged part can be rebuilt independently")
         try CASCStorage.writeObjects(in: directory, number: 2, objects: [.init(key: b.0, file: b.1)], cancellation: token)
+        let verifiedOne = try CASCStorage.verifiedArchive(in: directory, number: 1, cancellation: token)
+        let verifiedTwo = try CASCStorage.verifiedArchive(in: directory, number: 2, cancellation: token)
+        try CASCStorage.finalizeArchives(in: directory, numbers: [1, 2], cancellation: token,
+                                         verifiedArchives: [1: verifiedOne, 2: verifiedTwo])
+        try expect(true, "Unchanged session verification tokens can finalize the archive mappings")
+
+        let originalDate = try files.attributesOfItem(atPath: archive.path)[.modificationDate] as! Date
+        try corrupt.write(to: archive)
+        try files.setAttributes([.modificationDate: originalDate], ofItemAtPath: archive.path)
+        try expect((try? CASCStorage.finalizeArchives(in: directory, numbers: [1, 2], cancellation: token,
+            verifiedArchives: [1: verifiedOne, 2: verifiedTwo])) == nil,
+            "Same-size corruption with restored mtime invalidates a session token through ctime or inode")
+        try archiveBytes.write(to: archive)
+        let validAfterRestore = try CASCStorage.verifiedArchive(in: directory, number: 1, cancellation: token)
+        let receipt = directory.appendingPathComponent(".firestorm-archive-001.entries")
+        let receiptBytes = try Data(contentsOf: receipt)
+        var changedReceipt = receiptBytes
+        changedReceipt[40] ^= 1
+        try changedReceipt.write(to: receipt)
+        try expect((try? CASCStorage.finalizeArchives(in: directory, numbers: [1], cancellation: token,
+            verifiedArchives: [1: validAfterRestore])) == nil,
+            "Receipt changes invalidate the cached checksum and fail full archive verification")
+        try receiptBytes.write(to: receipt)
+        let beforeReplacement = try CASCStorage.verifiedArchive(in: directory, number: 1, cancellation: token)
+        let replaced = root.appendingPathComponent("replacement-archive")
+        try archiveBytes.write(to: replaced)
+        try files.removeItem(at: archive)
+        try files.createSymbolicLink(at: archive, withDestinationURL: replaced)
+        try expect((try? CASCStorage.finalizeArchives(in: directory, numbers: [1], cancellation: token,
+            verifiedArchives: [1: beforeReplacement])) == nil,
+            "A symlink replacement cannot reuse a verified archive token")
+        try files.removeItem(at: archive)
+        try archiveBytes.write(to: archive)
+        let cancelledVerification = InstallCancellation()
+        cancelledVerification.cancel()
+        try expect((try? CASCStorage.verifiedArchive(in: directory, number: 1,
+            cancellation: cancelledVerification)) == nil, "Token verification observes cancellation")
+        try expect((try? CASCStorage.finalizeArchives(in: directory, numbers: [1], cancellation: cancelledVerification,
+            verifiedArchives: [1: beforeReplacement])) == nil, "Cached finalization observes cancellation")
+        var mutatedDuringRead = false
+        try expect((try? CASCStorage.verifiedArchive(in: directory, number: 1, cancellation: token) { checked, _ in
+            if checked == 0, !mutatedDuringRead {
+                mutatedDuringRead = true
+                // Identical bytes still change file identity metadata. A
+                // verification token must not cover a concurrent rewrite.
+                try! archiveBytes.write(to: archive)
+            }
+        }) == nil, "Concurrent archive replacement cannot produce a verification token")
+        try files.setAttributes([.posixPermissions: 0o000], ofItemAtPath: archive.path)
+        let deniedRewrite = try? CASCStorage.writeArchive(in: directory, number: 1, source: source,
+                                                         objects: [span], cancellation: token)
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: archive.path)
+        try expect(deniedRewrite == nil, "An unreadable archive aborts rebuilding instead of treating it as corrupt")
+        try expect(try Data(contentsOf: archive) == archiveBytes && Data(contentsOf: receipt) == receiptBytes,
+                   "A read permission failure preserves both committed archive and receipt")
         try CASCStorage.finalizeArchives(in: directory, numbers: [1, 2], cancellation: token)
         func offsetFor(_ key: String, in folder: URL? = nil) throws -> UInt64? {
             let prefix = stride(from: 0, to: 18, by: 2).map { position -> UInt8 in

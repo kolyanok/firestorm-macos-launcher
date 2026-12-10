@@ -233,6 +233,44 @@ final class FullClientDownloader {
         try Self.requireRegularTree(stage)
         let cache = stage.appendingPathComponent("downloads", isDirectory: true)
         try files.createDirectory(at: cache, withIntermediateDirectories: true)
+        let jobs = try plan.transfers.indices.compactMap { index -> FullArchiveVerifier.Job? in
+            let number = checkpoint.firstArchive + index
+            let archive = stagedStorage.appendingPathComponent(String(format: "data.%03d", number))
+            let receipt = stagedStorage.appendingPathComponent(String(format: ".firestorm-archive-%03d.entries", number))
+            guard files.fileExists(atPath: archive.path), files.fileExists(atPath: receipt.path) else { return nil }
+            let attributes = try files.attributesOfItem(atPath: archive.path)
+            let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
+            return .init(number: number, bytes: min(0x40000000, max(0, size)))
+        }
+        let workers = FullArchiveVerifier.workerCount(for: root)
+        trace.phase("resume_verify_parallel", parts: jobs.count,
+                    fields: ["workers": String(workers), "archives": String(jobs.count),
+                             "bytes": String(jobs.reduce(0) { $0 + $1.bytes })])
+        let checked = try FullArchiveVerifier.run(jobs: jobs, workers: workers, cancellation: cancellation,
+            shouldStop: { !($0 is LauncherFailure) },
+            verify: { job, update in
+                try CASCStorage.verifiedArchive(in: stagedStorage, number: job.number,
+                                               cancellation: cancellation, progress: update)
+            }, progress: { item in
+                trace.progress(item.checkedBytes, total: item.totalBytes, object: item.completed, objects: item.total)
+                progress(.init(message: LF("Checking saved archives — %d/%d (%d workers)…", item.completed, item.total, item.workers),
+                               completedBytes: item.checkedBytes, totalBytes: item.totalBytes,
+                               bytesPerSecond: item.bytesPerSecond))
+            })
+        var verifiedArchives: [Int: CASCStorage.VerifiedArchive] = [:]
+        for number in checked.keys.sorted() {
+            switch checked[number]! {
+            case .success(let verified): verifiedArchives[number] = verified
+            case .failure(let error):
+                trace.record("resume_archive_rejected", fields: ["archive": String(format: "data.%03d", number),
+                             "error": error.localizedDescription])
+                // A failed device read must preserve stored data and stop. A
+                // fully read but invalid receipt/archive can be rebuilt below.
+                if !(error is LauncherFailure) { throw error }
+            }
+        }
+        trace.record("resume_verification_complete", fields: ["verified": String(verifiedArchives.count),
+                     "candidates": String(jobs.count), "workers": String(workers)])
         let start = Date()
         var finished: Int64 = 0
         var networkBytes: Int64 = 0
@@ -243,13 +281,7 @@ final class FullClientDownloader {
                 let number = checkpoint.firstArchive + index
                 guard number < 1024 else { throw LauncherFailure(L("The game data contains too many local archives for a full download.")) }
                 archives.append(number)
-                progress(.init(message: LF("Checking %@…", transfer.part.file), completedBytes: finished,
-                               totalBytes: plan.totalBytes, bytesPerSecond: 0))
-                trace.phase("resume_verify", file: transfer.part.file, part: index + 1, parts: plan.transfers.count,
-                            fields: ["local_archive": String(format: "data.%03d", number)])
-                let complete = CASCStorage.archiveIsComplete(in: stagedStorage, number: number, cancellation: cancellation) { checked, total in
-                    trace.progress(Int64(checked), total: Int64(total))
-                }
+                let complete = verifiedArchives[number] != nil
                 try cancellation.check()
                 trace.record(complete ? "resume_archive_valid" : "resume_archive_incomplete")
                 if !complete {
@@ -315,6 +347,13 @@ final class FullClientDownloader {
                         trace.record("casc_progress", durable: false)
                     }
                     trace.record("casc_archive_committed")
+                    progress(.init(message: LF("Checking %@…", transfer.part.file), completedBytes: finished + transfer.part.size,
+                                   totalBytes: plan.totalBytes, bytesPerSecond: 0))
+                    trace.phase("verify_written_archive", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
+                    verifiedArchives[number] = try CASCStorage.verifiedArchive(in: stagedStorage, number: number,
+                        cancellation: cancellation) { checked, total in
+                            trace.progress(Int64(checked), total: Int64(total))
+                        }
                     // At most one .cpatch container is retained; converted archives
                     // and their verified receipts survive pause and app restarts.
                     trace.phase("remove_container", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
@@ -328,7 +367,8 @@ final class FullClientDownloader {
         progress(.init(message: L("Building the full game data index…"), completedBytes: finished,
                        totalBytes: plan.totalBytes, bytesPerSecond: 0))
         trace.phase("finalize_indices", parts: plan.transfers.count)
-        try CASCStorage.finalizeArchives(in: stagedStorage, numbers: archives, cancellation: cancellation) { completed, total in
+        try CASCStorage.finalizeArchives(in: stagedStorage, numbers: archives, cancellation: cancellation,
+                                        verifiedArchives: verifiedArchives) { completed, total in
             trace.progress(Int64(completed), total: Int64(total))
             trace.record("finalize_progress", durable: false)
         }
