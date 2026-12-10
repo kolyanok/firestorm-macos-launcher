@@ -69,6 +69,9 @@ final class CleanInstaller: @unchecked Sendable {
 
     func install(to destination: URL, locale: String, cancellation: InstallCancellation,
                  progress: @escaping (InstallProgress) -> Void) throws -> GameInstallation {
+        let activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
+            reason: "Downloading Firestorm game data")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         let fm = FileManager.default
         let destination = destination.standardizedFileURL
         guard destination.isFileURL, destination.path != "/", !fm.fileExists(atPath: destination.path) else {
@@ -100,8 +103,10 @@ final class CleanInstaller: @unchecked Sendable {
             try JSONEncoder().encode(checkpoint).write(to: checkpointURL, options: .atomic)
         }
         try cancellation.check()
-        let capacity = try parent.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        guard (capacity.volumeAvailableCapacityForImportantUsage ?? Int64.max) >= 3_000_000_000 else {
+        guard let available = VolumeCapacity.availableBytes(at: parent) else {
+            throw LauncherFailure(L("Could not determine free space on the selected installation volume."))
+        }
+        guard available >= 3_000_000_000 else {
             throw LauncherFailure(L("At least 3 GB of free space is needed for the starter installation. The game will need more space as world assets stream in."))
         }
         let downloads = stage.appendingPathComponent("downloads", isDirectory: true)

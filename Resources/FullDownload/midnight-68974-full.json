@@ -1,0 +1,412 @@
+{
+  "tool": "casc-patch 1.0",
+  "created": "2026-10-03T11:12:03Z",
+  "to": { "build-config": "69a0188874d19c016527bb127d596040", "cdn-config": "8c87c088860934d2072933824ac56314", "build-name": "WOW-68974patch12.0.7_Retail" },
+  "from": null,
+  "tags": "Windows,x86_64,EU,deDE,enUS,esES,esMX,frFR,itIT,koKR,ptBR,ruRU,zhCN,zhTW,speech,text",
+  "part-size": 1048576000,
+  "archives": [
+    {
+      "name": "common",
+      "kind": "common",
+      "locale": null,
+      "files": 1391335,
+      "size": 124014145605,
+      "parts": [
+        { "file": "midnight-68974.common.001.cpatch", "size": 973577089, "md5": "74a6655e7f16f7417e5417e72ed17771", "files": 8, "content": 973432398 },
+        { "file": "midnight-68974.common.002.cpatch", "size": 1040285047, "md5": "ef93bafddb97e51096c0b3f55a7a0877", "files": 9, "content": 1040284242 },
+        { "file": "midnight-68974.common.003.cpatch", "size": 1020496496, "md5": "61d4e6c3794bef212220bb135fbc98a3", "files": 12, "content": 1020495595 },
+        { "file": "midnight-68974.common.004.cpatch", "size": 1029750314, "md5": "9de8a954e788b2a3a48711a5d2fdea39", "files": 15, "content": 1029749302 },
+        { "file": "midnight-68974.common.005.cpatch", "size": 1019330421, "md5": "a0563baafe8e69f63fcc5e7b9a7917b6", "files": 17, "content": 1019329335 },
+        { "file": "midnight-68974.common.006.cpatch", "size": 1027027474, "md5": "e6eef3179268ff3b08d26d92eaa6a8a4", "files": 20, "content": 1027026273 },
+        { "file": "midnight-68974.common.007.cpatch", "size": 1040840940, "md5": "43df4e195a84eab57c19e048f622ddb1", "files": 25, "content": 1040839558 },
+        { "file": "midnight-68974.common.008.cpatch", "size": 1044154512, "md5": "915864343060492f1a1672498d9d1691", "files": 31, "content": 1044152908 },
+        { "file": "midnight-68974.common.009.cpatch", "size": 1038913709, "md5": "831dec24cc9d86fdfbf20ab9af14bef6", "files": 39, "content": 1038911809 },
+        { "file": "midnight-68974.common.010.cpatch", "size": 1047995084, "md5": "140a8ea37fe00919ed3abc2319c8b2e9", "files": 21293, "content": 1047206785 },
+        { "file": "midnight-68974.common.011.cpatch", "size": 1047395253, "md5": "aa345f1ef24bb74e47760aaa400742ab", "files": 43494, "content": 1045785517 },
+        { "file": "midnight-68974.common.012.cpatch", "size": 1047795407, "md5": "03f959daf890bc8a08e31ccbd3ec2093", "files": 28304, "content": 1046747701 },
+        { "file": "midnight-68974.common.013.cpatch", "size": 1047795530, "md5": "ce68ac69472a1da68211fa503eea4da7", "files": 28742, "content": 1046731618 },
+        { "file": "midnight-68974.common.014.cpatch", "size": 1047898007, "md5": "1f6170973a371e330cdc9bc71d0d5884", "files": 24677, "content": 1046984500 },
+        { "file": "midnight-68974.common.015.cpatch", "size": 1047721657, "md5": "5f80d613203eca6df5c1c6a753acb9c3", "files": 17925, "content": 1047057974 },
+        { "file": "midnight-68974.common.016.cpatch", "size": 1047991105, "md5": "742ca17e2c4aecf01ab8c419abedc5f6", "files": 21083, "content": 1047210576 },
+        { "file": "midnight-68974.common.017.cpatch", "size": 1048046730, "md5": "9576e33a91677e2f03c32add7549421f", "files": 19354, "content": 1047330174 },
+        { "file": "midnight-68974.common.018.cpatch", "size": 1048208894, "md5": "859f5ff7a0d41b2d29123f5efe5fdbc0", "files": 12482, "content": 1047746602 },
+        { "file": "midnight-68974.common.019.cpatch", "size": 1047956086, "md5": "c9401587718b0be9fb978010753f5369", "files": 12196, "content": 1047504376 },
+        { "file": "midnight-68974.common.020.cpatch", "size": 1047845920, "md5": "dc8112d7ddc45c985a3c534a03c6838a", "files": 10698, "content": 1047449636 },
+        { "file": "midnight-68974.common.021.cpatch", "size": 1048251034, "md5": "3505c2e97e8d679c6091b6dbd8fb4f92", "files": 9584, "content": 1047895968 },
+        { "file": "midnight-68974.common.022.cpatch", "size": 1048312777, "md5": "70bf50fab93b33720c1b9b776c97c6b7", "files": 8921, "content": 1047982242 },
+        { "file": "midnight-68974.common.023.cpatch", "size": 1048281236, "md5": "ec723ffa5e8bcb01f09f9f12f98d77aa", "files": 8773, "content": 1047956177 },
+        { "file": "midnight-68974.common.024.cpatch", "size": 1047955883, "md5": "aa2f8b94a4fd332cf4e5a4f971555e8f", "files": 7345, "content": 1047683660 },
+        { "file": "midnight-68974.common.025.cpatch", "size": 1048249959, "md5": "edfaa84b9fe31d63f0e9fdec4449eb56", "files": 7164, "content": 1047984433 },
+        { "file": "midnight-68974.common.026.cpatch", "size": 1047773646, "md5": "dc12da47840ccdcc112445680558bd79", "files": 6642, "content": 1047527434 },
+        { "file": "midnight-68974.common.027.cpatch", "size": 1048338567, "md5": "c267e1d5a1dd46bd0d7de8b974eaa180", "files": 6068, "content": 1048113593 },
+        { "file": "midnight-68974.common.028.cpatch", "size": 1047966387, "md5": "acf74cc5b8ea2d043698d641c01dc10d", "files": 6816, "content": 1047713737 },
+        { "file": "midnight-68974.common.029.cpatch", "size": 1048301892, "md5": "b740bc14d718f02103975a557f1f6448", "files": 4200, "content": 1048146034 },
+        { "file": "midnight-68974.common.030.cpatch", "size": 1047968981, "md5": "8dd917725d4906085a0d734d452f0203", "files": 8226, "content": 1047664161 },
+        { "file": "midnight-68974.common.031.cpatch", "size": 1048285359, "md5": "02cb32d7d0218e111e78b08e794342ef", "files": 8964, "content": 1047953233 },
+        { "file": "midnight-68974.common.032.cpatch", "size": 1048084760, "md5": "7d604aa434e153487a6d4638041241ac", "files": 4846, "content": 1047905000 },
+        { "file": "midnight-68974.common.033.cpatch", "size": 1048293404, "md5": "dfcfe56248ce27b1651aca2f6c26d565", "files": 5659, "content": 1048083563 },
+        { "file": "midnight-68974.common.034.cpatch", "size": 1047352184, "md5": "97404e1309f4ed2cbbe748959758a807", "files": 4563, "content": 1047182895 },
+        { "file": "midnight-68974.common.035.cpatch", "size": 1048393439, "md5": "868101737d22016914b4a8133f71b9ca", "files": 4772, "content": 1048216417 },
+        { "file": "midnight-68974.common.036.cpatch", "size": 1048005708, "md5": "060abcb886bfd1ea1c742fbb9bcf6ccb", "files": 6026, "content": 1047782288 },
+        { "file": "midnight-68974.common.037.cpatch", "size": 1048359694, "md5": "f64b78cca090e05b77e137b2c64d8532", "files": 3895, "content": 1048215121 },
+        { "file": "midnight-68974.common.038.cpatch", "size": 1048132125, "md5": "89d806e3444c970ba71424208194feb2", "files": 4014, "content": 1047983149 },
+        { "file": "midnight-68974.common.039.cpatch", "size": 1047786118, "md5": "09435e958dbe144f7721e8d94d472fba", "files": 4564, "content": 1047616792 },
+        { "file": "midnight-68974.common.040.cpatch", "size": 1047852614, "md5": "3bf5bdf1915e854930139b7e32b069ad", "files": 4583, "content": 1047682585 },
+        { "file": "midnight-68974.common.041.cpatch", "size": 1047122960, "md5": "aee4b62eea79b3c4aae7138fbee9b828", "files": 2255, "content": 1047039067 },
+        { "file": "midnight-68974.common.042.cpatch", "size": 1048442163, "md5": "c637068894e4906e428d8baea9baeb33", "files": 4197, "content": 1048286416 },
+        { "file": "midnight-68974.common.043.cpatch", "size": 1047093950, "md5": "3581e230e7d3ecd9bce8281e16e14a6c", "files": 3552, "content": 1046962068 },
+        { "file": "midnight-68974.common.044.cpatch", "size": 1048302531, "md5": "3ada276a6cab2f6bcf6301f313f321ba", "files": 1801, "content": 1048235436 },
+        { "file": "midnight-68974.common.045.cpatch", "size": 1048384195, "md5": "e55ea1b676f3122ba00f347be50919c0", "files": 3328, "content": 1048260601 },
+        { "file": "midnight-68974.common.046.cpatch", "size": 1047547341, "md5": "4c476dd9e4070c43878253f2d91c76fa", "files": 3454, "content": 1047419085 },
+        { "file": "midnight-68974.common.047.cpatch", "size": 1048270300, "md5": "b2b5396bd846711468c6f7961f11f408", "files": 3191, "content": 1048151775 },
+        { "file": "midnight-68974.common.048.cpatch", "size": 1047382468, "md5": "5bf8d86ae7da197575b8c8b013880c94", "files": 5221, "content": 1047188833 },
+        { "file": "midnight-68974.common.049.cpatch", "size": 1048334346, "md5": "00f2ed8c702fac38581a7afcc575aeaf", "files": 6683, "content": 1048086617 },
+        { "file": "midnight-68974.common.050.cpatch", "size": 1048366918, "md5": "7067f56fc923b3cb31d8e1286bd16d2e", "files": 3944, "content": 1048220532 },
+        { "file": "midnight-68974.common.051.cpatch", "size": 1036870851, "md5": "c8a7df0582c391ed64a688b8db1774b3", "files": 5558, "content": 1036664747 },
+        { "file": "midnight-68974.common.052.cpatch", "size": 1048383489, "md5": "2b373f24fe7ae37f47f549cf0de95ae8", "files": 6757, "content": 1048133022 },
+        { "file": "midnight-68974.common.053.cpatch", "size": 1048091600, "md5": "9d5ef066a47fb1eedb2952c99788aa4c", "files": 10102, "content": 1047717368 },
+        { "file": "midnight-68974.common.054.cpatch", "size": 1048167647, "md5": "9648034d78e09ca0c05819799f1e0bb3", "files": 14830, "content": 1047618479 },
+        { "file": "midnight-68974.common.055.cpatch", "size": 1046805686, "md5": "0d9dce39417ac18b935864701987ac5e", "files": 16409, "content": 1046198095 },
+        { "file": "midnight-68974.common.056.cpatch", "size": 1046490791, "md5": "6b7429d6354d3b1c4fb47e0d332e905e", "files": 14005, "content": 1045972148 },
+        { "file": "midnight-68974.common.057.cpatch", "size": 1048241485, "md5": "50b726d008c16eaadd5e968bbd8a32e8", "files": 11343, "content": 1047821336 },
+        { "file": "midnight-68974.common.058.cpatch", "size": 1047831218, "md5": "eacc0e0dac9263833252af51ed3581dd", "files": 18557, "content": 1047144151 },
+        { "file": "midnight-68974.common.059.cpatch", "size": 1047896347, "md5": "3c1dad4d61f0775a6f8f4519eee759f8", "files": 16470, "content": 1047286499 },
+        { "file": "midnight-68974.common.060.cpatch", "size": 1047873950, "md5": "a12729d2c5506f3afb901655294cd414", "files": 16833, "content": 1047250671 },
+        { "file": "midnight-68974.common.061.cpatch", "size": 1045163017, "md5": "e0afd91106ee3df7701d5e29787c32c2", "files": 16858, "content": 1044538813 },
+        { "file": "midnight-68974.common.062.cpatch", "size": 1047724854, "md5": "b65e73110646b8d8ddceee04a2646d43", "files": 11910, "content": 1047283726 },
+        { "file": "midnight-68974.common.063.cpatch", "size": 1048213562, "md5": "74a2fb0c6a7485199a2680da49f304de", "files": 11828, "content": 1047775468 },
+        { "file": "midnight-68974.common.064.cpatch", "size": 1048173083, "md5": "6501fd7226539a3997215cc8e9f14fb5", "files": 11422, "content": 1047750011 },
+        { "file": "midnight-68974.common.065.cpatch", "size": 1048113260, "md5": "87632f229ecbe1b544716045795321b3", "files": 9889, "content": 1047746904 },
+        { "file": "midnight-68974.common.066.cpatch", "size": 1048221090, "md5": "b1c746d8c70ab5377d8a6cd13b260eb1", "files": 12005, "content": 1047776447 },
+        { "file": "midnight-68974.common.067.cpatch", "size": 1048171123, "md5": "ac98a577dbc67be3a7e47a97fc9a4796", "files": 12074, "content": 1047723920 },
+        { "file": "midnight-68974.common.068.cpatch", "size": 1048277666, "md5": "fc341f6598f7ac2ee93ca73524458868", "files": 8904, "content": 1047947734 },
+        { "file": "midnight-68974.common.069.cpatch", "size": 1047339505, "md5": "355e0fe1b87defc319a187c56dfbd7b6", "files": 12900, "content": 1046861725 },
+        { "file": "midnight-68974.common.070.cpatch", "size": 1048155581, "md5": "b72e9a43c271ec045ce110efb247bb80", "files": 12239, "content": 1047702274 },
+        { "file": "midnight-68974.common.071.cpatch", "size": 1048208611, "md5": "5ce0996264dc2022d7bc6807d9e5e645", "files": 12528, "content": 1047744617 },
+        { "file": "midnight-68974.common.072.cpatch", "size": 1047523622, "md5": "bf8e22e13534f8791804011a367492c1", "files": 10257, "content": 1047143655 },
+        { "file": "midnight-68974.common.073.cpatch", "size": 1047992957, "md5": "95255b81dde09b0447b9517c7ab528a6", "files": 14103, "content": 1047470688 },
+        { "file": "midnight-68974.common.074.cpatch", "size": 1047611579, "md5": "ab9f9333304ce280942cf2163fe5e8de", "files": 16023, "content": 1047018270 },
+        { "file": "midnight-68974.common.075.cpatch", "size": 1047985614, "md5": "245d133e86c74bf7ad2315a340b446a9", "files": 11971, "content": 1047542229 },
+        { "file": "midnight-68974.common.076.cpatch", "size": 1048046833, "md5": "d37802a43df14792610e793f235964f1", "files": 13626, "content": 1047542213 },
+        { "file": "midnight-68974.common.077.cpatch", "size": 1048009995, "md5": "7a55716917ded3d5ff6749e2fecdc024", "files": 14013, "content": 1047491056 },
+        { "file": "midnight-68974.common.078.cpatch", "size": 1047925166, "md5": "86daa4829d8bdd4ba7ffba56c85ba46b", "files": 12732, "content": 1047453624 },
+        { "file": "midnight-68974.common.079.cpatch", "size": 1047359587, "md5": "5d6bf7054b5583923fa3fb8f5c40b6f4", "files": 15020, "content": 1046803389 },
+        { "file": "midnight-68974.common.080.cpatch", "size": 1047360276, "md5": "8d83e278cf3961f17952cbf0236e1e0f", "files": 12984, "content": 1046879410 },
+        { "file": "midnight-68974.common.081.cpatch", "size": 1047973254, "md5": "80f34014a306bf1aab2cd3820374823a", "files": 12646, "content": 1047504894 },
+        { "file": "midnight-68974.common.082.cpatch", "size": 1048143872, "md5": "554921204529de66444282218e700da4", "files": 13603, "content": 1047640103 },
+        { "file": "midnight-68974.common.083.cpatch", "size": 1048238496, "md5": "68ee072f81c96778c78187bebf48795b", "files": 10336, "content": 1047855606 },
+        { "file": "midnight-68974.common.084.cpatch", "size": 1048140080, "md5": "f92c11391c804913a53c00628928722e", "files": 12971, "content": 1047659695 },
+        { "file": "midnight-68974.common.085.cpatch", "size": 1048045697, "md5": "117e34b497949c1bfe34475cec5778dd", "files": 11831, "content": 1047607492 },
+        { "file": "midnight-68974.common.086.cpatch", "size": 1048166438, "md5": "f7f53699a17133add83234ff70388eef", "files": 10909, "content": 1047762347 },
+        { "file": "midnight-68974.common.087.cpatch", "size": 1045594712, "md5": "6ae5100b4f3f63909d2e63518b7d1e78", "files": 10815, "content": 1045194099 },
+        { "file": "midnight-68974.common.088.cpatch", "size": 1048164183, "md5": "bb2f81643f652c96880bcf1fe6e05373", "files": 8805, "content": 1047837940 },
+        { "file": "midnight-68974.common.089.cpatch", "size": 1045737609, "md5": "6b2b9baf190198e98e445078ae8dc0bd", "files": 12954, "content": 1045257853 },
+        { "file": "midnight-68974.common.090.cpatch", "size": 1048224442, "md5": "0d7e9e38509772c2f7ac7f737b3c4e37", "files": 10551, "content": 1047833597 },
+        { "file": "midnight-68974.common.091.cpatch", "size": 1047502826, "md5": "3b54e00c3c438ea62e001ec91bc2b7d7", "files": 12620, "content": 1047035428 },
+        { "file": "midnight-68974.common.092.cpatch", "size": 1047333856, "md5": "6922ca726023cfbc4e1234080ca500fe", "files": 11776, "content": 1046897686 },
+        { "file": "midnight-68974.common.093.cpatch", "size": 1046401151, "md5": "f6de0d1a144a3e5ef03908acd3de1219", "files": 11637, "content": 1045970124 },
+        { "file": "midnight-68974.common.094.cpatch", "size": 1046529690, "md5": "17ec866ef92549271a31ec03e6dd1f6b", "files": 10670, "content": 1046134442 },
+        { "file": "midnight-68974.common.095.cpatch", "size": 1046045568, "md5": "889c2e25919c27068c786c9ca7f48439", "files": 8089, "content": 1045745817 },
+        { "file": "midnight-68974.common.096.cpatch", "size": 1048257483, "md5": "04c4868769f57213048adf7684a1d75c", "files": 8870, "content": 1047928835 },
+        { "file": "midnight-68974.common.097.cpatch", "size": 1048370796, "md5": "4dfd39ee4b938cf2530f42e1b10b78c9", "files": 6975, "content": 1048112263 },
+        { "file": "midnight-68974.common.098.cpatch", "size": 1048146806, "md5": "49e66169bf59f191541e2b1e2e67c317", "files": 8979, "content": 1047814125 },
+        { "file": "midnight-68974.common.099.cpatch", "size": 1048349624, "md5": "037893f92e845702440764afaa922c0b", "files": 8213, "content": 1048045285 },
+        { "file": "midnight-68974.common.100.cpatch", "size": 1046430982, "md5": "34983bf54cc80bc24bb4bfac77a87321", "files": 6252, "content": 1046199199 },
+        { "file": "midnight-68974.common.101.cpatch", "size": 1048218095, "md5": "b4840fbadfdce1c8e911dc33f03385b2", "files": 9639, "content": 1047860993 },
+        { "file": "midnight-68974.common.102.cpatch", "size": 1046680836, "md5": "456680236ed70157d0c90c06c42c34a9", "files": 7778, "content": 1046392591 },
+        { "file": "midnight-68974.common.103.cpatch", "size": 1047623419, "md5": "29d9f623373c2049f770506f380585ff", "files": 7076, "content": 1047361148 },
+        { "file": "midnight-68974.common.104.cpatch", "size": 1048246905, "md5": "61ac39b4eb8f230b929ed999bbe9a522", "files": 6962, "content": 1047988852 },
+        { "file": "midnight-68974.common.105.cpatch", "size": 1047965926, "md5": "b5798cfef9345640d0ac89c62c451c13", "files": 15954, "content": 1047375169 },
+        { "file": "midnight-68974.common.106.cpatch", "size": 1047848347, "md5": "7e0439982d5196e9f0657466a8c8de08", "files": 19035, "content": 1047143593 },
+        { "file": "midnight-68974.common.107.cpatch", "size": 1047949287, "md5": "52f53704ceed13c36c52bcb4b5f2f7fd", "files": 18595, "content": 1047260813 },
+        { "file": "midnight-68974.common.108.cpatch", "size": 1047860070, "md5": "1ac79d3c1c7fe3aba2fff4fa09a521b4", "files": 19410, "content": 1047141441 },
+        { "file": "midnight-68974.common.109.cpatch", "size": 1047947236, "md5": "e8ad85587dc946d73d0799062b4d5c69", "files": 20712, "content": 1047180433 },
+        { "file": "midnight-68974.common.110.cpatch", "size": 1047799468, "md5": "0d46d8da8aa6b5337b5fd580658ad930", "files": 22098, "content": 1046981383 },
+        { "file": "midnight-68974.common.111.cpatch", "size": 1047960124, "md5": "c9a1d3f1adf2df08e6a75d549cdbd65e", "files": 22446, "content": 1047129163 },
+        { "file": "midnight-68974.common.112.cpatch", "size": 1047733904, "md5": "a5be26b2da1276022d7612c6d444a3e3", "files": 23003, "content": 1046882334 },
+        { "file": "midnight-68974.common.113.cpatch", "size": 1047688193, "md5": "217b7ff4378230ca0839c0f53e4cb9f1", "files": 26427, "content": 1046709928 },
+        { "file": "midnight-68974.common.114.cpatch", "size": 1047824589, "md5": "fef2ca91f0a3ec9d561970b1c80cec6b", "files": 25740, "content": 1046871750 },
+        { "file": "midnight-68974.common.115.cpatch", "size": 1047836270, "md5": "605381cb74774b9659f6e978445bfbbe", "files": 24808, "content": 1046917915 },
+        { "file": "midnight-68974.common.116.cpatch", "size": 1047792365, "md5": "c79d4582dfb9696fec8c82f9e1d9de52", "files": 28218, "content": 1046747840 },
+        { "file": "midnight-68974.common.117.cpatch", "size": 1047894431, "md5": "d771e128222a26cd7119a0837f358a52", "files": 23314, "content": 1047031348 },
+        { "file": "midnight-68974.common.118.cpatch", "size": 1047536745, "md5": "d1b51057137cac7fdd547e82b5a6f94f", "files": 35287, "content": 1046230654 },
+        { "file": "midnight-68974.common.119.cpatch", "size": 579493171, "md5": "faddc4096cfeb0784911b538f9e4dcc2", "files": 37506, "content": 460665794 }
+      ]
+    },
+    {
+      "name": "text-deDE",
+      "kind": "text",
+      "locale": "deDE",
+      "files": 15858,
+      "size": 1041461548,
+      "parts": [
+        { "file": "midnight-68974.text-deDE.001.cpatch", "size": 1041461548, "md5": "349f59c5dc8c4d7b174bd687fc7d81b7", "files": 15858, "content": 1040874326 }
+      ]
+    },
+    {
+      "name": "speech-deDE",
+      "kind": "speech",
+      "locale": "deDE",
+      "files": 125845,
+      "size": 4541777888,
+      "parts": [
+        { "file": "midnight-68974.speech-deDE.001.cpatch", "size": 1047513963, "md5": "ba6e899144ffbbaa4e0f7ad25b58a3d5", "files": 38573, "content": 1046086282 },
+        { "file": "midnight-68974.speech-deDE.002.cpatch", "size": 1047699484, "md5": "e9e1f57219f5684b3d614fa0d8ef015c", "files": 32245, "content": 1046505939 },
+        { "file": "midnight-68974.speech-deDE.003.cpatch", "size": 1047776905, "md5": "899f9c293574d3046fade286c010ddd0", "files": 28270, "content": 1046730435 },
+        { "file": "midnight-68974.speech-deDE.004.cpatch", "size": 1044152299, "md5": "c0339e0ebcf76f5557851c99d0e4f537", "files": 22707, "content": 1043311660 },
+        { "file": "midnight-68974.speech-deDE.005.cpatch", "size": 354635237, "md5": "15dcc595915fdfa7f99eef4b4220e830", "files": 4050, "content": 354484907 }
+      ]
+    },
+    {
+      "name": "text-enUS",
+      "kind": "text",
+      "locale": "enUS",
+      "files": 16881,
+      "size": 1088444109,
+      "parts": [
+        { "file": "midnight-68974.text-enUS.001.cpatch", "size": 1048119246, "md5": "85ef1ada4317c05916868b415ec8c062", "files": 15531, "content": 1047544123 },
+        { "file": "midnight-68974.text-enUS.002.cpatch", "size": 40324863, "md5": "d8c8fea4a178f2470e1e80de06f422da", "files": 1350, "content": 40274437 }
+      ]
+    },
+    {
+      "name": "speech-enUS",
+      "kind": "speech",
+      "locale": "enUS",
+      "files": 126582,
+      "size": 4392719342,
+      "parts": [
+        { "file": "midnight-68974.speech-enUS.001.cpatch", "size": 1047435564, "md5": "31018072b2412eeea2c625426d9f8a18", "files": 41668, "content": 1045893368 },
+        { "file": "midnight-68974.speech-enUS.002.cpatch", "size": 1047745410, "md5": "edc996a6f30cedf52fb41df3052de129", "files": 30310, "content": 1046623460 },
+        { "file": "midnight-68974.speech-enUS.003.cpatch", "size": 1047755444, "md5": "0cbf5d7280565489cc180a83f8718f62", "files": 29531, "content": 1046662317 },
+        { "file": "midnight-68974.speech-enUS.004.cpatch", "size": 1047832564, "md5": "fd9f097ee24ee4f51bec72b5fbdb0d37", "files": 19726, "content": 1047102222 },
+        { "file": "midnight-68974.speech-enUS.005.cpatch", "size": 201950360, "md5": "aaf2ddbfee075aee57469526357758e0", "files": 5347, "content": 201752041 }
+      ]
+    },
+    {
+      "name": "text-esES",
+      "kind": "text",
+      "locale": "esES",
+      "files": 15992,
+      "size": 1074189823,
+      "parts": [
+        { "file": "midnight-68974.text-esES.001.cpatch", "size": 1047563035, "md5": "78d1545bd0261e5618f36029a6ed537e", "files": 15171, "content": 1047001232 },
+        { "file": "midnight-68974.text-esES.002.cpatch", "size": 26626788, "md5": "a9860ec20a695f46141cbbf0c61cd049", "files": 821, "content": 26595935 }
+      ]
+    },
+    {
+      "name": "speech-esES",
+      "kind": "speech",
+      "locale": "esES",
+      "files": 127994,
+      "size": 4434038496,
+      "parts": [
+        { "file": "midnight-68974.speech-esES.001.cpatch", "size": 1047545357, "md5": "d885b214355873e032798b375690266b", "files": 36864, "content": 1046180909 },
+        { "file": "midnight-68974.speech-esES.002.cpatch", "size": 1047640005, "md5": "d35b417b6cfc3a97dee43e75f7eb4050", "files": 34242, "content": 1046372571 },
+        { "file": "midnight-68974.speech-esES.003.cpatch", "size": 1047724959, "md5": "8c85fa5f31acc4bc337e229db0d6351b", "files": 31307, "content": 1046566120 },
+        { "file": "midnight-68974.speech-esES.004.cpatch", "size": 1046054688, "md5": "c177a8bfd6b66d42b25b07830579ac20", "files": 21490, "content": 1045259078 },
+        { "file": "midnight-68974.speech-esES.005.cpatch", "size": 245073487, "md5": "4b8f461a7a8d558705a7cc41ade4628a", "files": 4091, "content": 244921640 }
+      ]
+    },
+    {
+      "name": "text-esMX",
+      "kind": "text",
+      "locale": "esMX",
+      "files": 16047,
+      "size": 1080654831,
+      "parts": [
+        { "file": "midnight-68974.text-esMX.001.cpatch", "size": 1048163686, "md5": "bd4915ae793b9147fc7aafacc69aaaef", "files": 15062, "content": 1047605916 },
+        { "file": "midnight-68974.text-esMX.002.cpatch", "size": 32491145, "md5": "b547208168b7dabed800202429863d4e", "files": 985, "content": 32454224 }
+      ]
+    },
+    {
+      "name": "speech-esMX",
+      "kind": "speech",
+      "locale": "esMX",
+      "files": 125529,
+      "size": 4624280113,
+      "parts": [
+        { "file": "midnight-68974.speech-esMX.001.cpatch", "size": 1047596064, "md5": "927c63f94c0f164fa1ecd47c286764c0", "files": 35839, "content": 1046269541 },
+        { "file": "midnight-68974.speech-esMX.002.cpatch", "size": 1047716579, "md5": "407cf9adf77b07c75029fd10554f4af7", "files": 30766, "content": 1046577757 },
+        { "file": "midnight-68974.speech-esMX.003.cpatch", "size": 1047712776, "md5": "ebfaa5e9a6c7f5110a784bff91b4694a", "files": 29774, "content": 1046610658 },
+        { "file": "midnight-68974.speech-esMX.004.cpatch", "size": 1044421691, "md5": "27a5b453aad5278e4b77f7b724de10da", "files": 23301, "content": 1043559074 },
+        { "file": "midnight-68974.speech-esMX.005.cpatch", "size": 436833003, "md5": "8a8397c4feba52177791fcfef871dc6c", "files": 5849, "content": 436616110 }
+      ]
+    },
+    {
+      "name": "text-frFR",
+      "kind": "text",
+      "locale": "frFR",
+      "files": 15991,
+      "size": 1046935846,
+      "parts": [
+        { "file": "midnight-68974.text-frFR.001.cpatch", "size": 1046935846, "md5": "ef521e4fb3553fe7eeea768b45b9d66f", "files": 15991, "content": 1046343703 }
+      ]
+    },
+    {
+      "name": "speech-frFR",
+      "kind": "speech",
+      "locale": "frFR",
+      "files": 134186,
+      "size": 4371566026,
+      "parts": [
+        { "file": "midnight-68974.speech-frFR.001.cpatch", "size": 1047462757, "md5": "7a015010475c0701b8c266b1c6e3e8d6", "files": 40703, "content": 1045956266 },
+        { "file": "midnight-68974.speech-frFR.002.cpatch", "size": 1047548995, "md5": "6a2875d66ce495401d344eec69a63132", "files": 36820, "content": 1046186175 },
+        { "file": "midnight-68974.speech-frFR.003.cpatch", "size": 1046669608, "md5": "f2acd2a8280eec08ff60b1c88e7422ae", "files": 32426, "content": 1045469366 },
+        { "file": "midnight-68974.speech-frFR.004.cpatch", "size": 1045937488, "md5": "593c942cbdfba760472eaab030d603a7", "files": 18890, "content": 1045238078 },
+        { "file": "midnight-68974.speech-frFR.005.cpatch", "size": 183947178, "md5": "0a89830bbed132b0027add774e209d25", "files": 5347, "content": 183748859 }
+      ]
+    },
+    {
+      "name": "text-itIT",
+      "kind": "text",
+      "locale": "itIT",
+      "files": 16497,
+      "size": 1095811533,
+      "parts": [
+        { "file": "midnight-68974.text-itIT.001.cpatch", "size": 1048125209, "md5": "0364c032da7b529b5d0ccaf28be2cf55", "files": 14954, "content": 1047571435 },
+        { "file": "midnight-68974.text-itIT.002.cpatch", "size": 47686324, "md5": "9acc29c05bbf4a496b4b88a2e00b3b0d", "files": 1543, "content": 47628757 }
+      ]
+    },
+    {
+      "name": "speech-itIT",
+      "kind": "speech",
+      "locale": "itIT",
+      "files": 127648,
+      "size": 4440116640,
+      "parts": [
+        { "file": "midnight-68974.speech-itIT.001.cpatch", "size": 1047494876, "md5": "1542f1c93eadbedf74ef0b27408b28cb", "files": 39127, "content": 1046046697 },
+        { "file": "midnight-68974.speech-itIT.002.cpatch", "size": 1047626994, "md5": "d300b92fafac2e489672fab58a5fa041", "files": 33353, "content": 1046392453 },
+        { "file": "midnight-68974.speech-itIT.003.cpatch", "size": 1047778105, "md5": "8529a57699d382d471001e408d507d00", "files": 28725, "content": 1046714800 },
+        { "file": "midnight-68974.speech-itIT.004.cpatch", "size": 1047937844, "md5": "af49c6cd32e92e31948345fac1461d80", "files": 21863, "content": 1047128433 },
+        { "file": "midnight-68974.speech-itIT.005.cpatch", "size": 249278821, "md5": "42f3b7f24bf3e8e812c4a4ddc10af6b4", "files": 4580, "content": 249108881 }
+      ]
+    },
+    {
+      "name": "text-koKR",
+      "kind": "text",
+      "locale": "koKR",
+      "files": 15949,
+      "size": 1162975784,
+      "parts": [
+        { "file": "midnight-68974.text-koKR.001.cpatch", "size": 1048212094, "md5": "1e4e931fefceac93a4f926521e67544e", "files": 12788, "content": 1047738462 },
+        { "file": "midnight-68974.text-koKR.002.cpatch", "size": 114763690, "md5": "415a75bcdba74acda7d53df6d5808c99", "files": 3161, "content": 114646257 }
+      ]
+    },
+    {
+      "name": "speech-koKR",
+      "kind": "speech",
+      "locale": "koKR",
+      "files": 125560,
+      "size": 4377964612,
+      "parts": [
+        { "file": "midnight-68974.speech-koKR.001.cpatch", "size": 1047468266, "md5": "9ce3f2f0ba011347456e26bc1855686b", "files": 39755, "content": 1045996851 },
+        { "file": "midnight-68974.speech-koKR.002.cpatch", "size": 1047700451, "md5": "e1d7c8795e165f8e40718af61a471dae", "files": 31929, "content": 1046518598 },
+        { "file": "midnight-68974.speech-koKR.003.cpatch", "size": 1047747393, "md5": "7bec9c899eb94515ae032aa17a592f39", "files": 30429, "content": 1046621040 },
+        { "file": "midnight-68974.speech-koKR.004.cpatch", "size": 1046337307, "md5": "cd602fb1540cb76bd01f606bbe831db6", "files": 19309, "content": 1045622394 },
+        { "file": "midnight-68974.speech-koKR.005.cpatch", "size": 188711195, "md5": "608da53b114617b654e43cf55fb4fbff", "files": 4138, "content": 188557609 }
+      ]
+    },
+    {
+      "name": "text-ptBR",
+      "kind": "text",
+      "locale": "ptBR",
+      "files": 16443,
+      "size": 1152479049,
+      "parts": [
+        { "file": "midnight-68974.text-ptBR.001.cpatch", "size": 1048179026, "md5": "0649fbbe2b24b85ab75d1038ab921b80", "files": 13336, "content": 1047685118 },
+        { "file": "midnight-68974.text-ptBR.002.cpatch", "size": 104300023, "md5": "ee008a96b3c7ce2eef071ff7c427bd5f", "files": 3107, "content": 104184588 }
+      ]
+    },
+    {
+      "name": "speech-ptBR",
+      "kind": "speech",
+      "locale": "ptBR",
+      "files": 125244,
+      "size": 4574754246,
+      "parts": [
+        { "file": "midnight-68974.speech-ptBR.001.cpatch", "size": 1047532242, "md5": "6665dd474659e7225b571739f31cfe87", "files": 37843, "content": 1046131571 },
+        { "file": "midnight-68974.speech-ptBR.002.cpatch", "size": 1047678620, "md5": "cac9c78206b9ced1a0e96857454097d2", "files": 32606, "content": 1046471718 },
+        { "file": "midnight-68974.speech-ptBR.003.cpatch", "size": 1047816588, "md5": "130f7c045aa202038efe6ff21ccec19d", "files": 26568, "content": 1046833092 },
+        { "file": "midnight-68974.speech-ptBR.004.cpatch", "size": 1045602275, "md5": "34264568bce97ba64f3af0f65280775e", "files": 21219, "content": 1044816692 },
+        { "file": "midnight-68974.speech-ptBR.005.cpatch", "size": 386124521, "md5": "e831e1e3a3af7a38489d1bde3fe07ebe", "files": 7008, "content": 385864745 }
+      ]
+    },
+    {
+      "name": "text-ruRU",
+      "kind": "text",
+      "locale": "ruRU",
+      "files": 16065,
+      "size": 1022755733,
+      "parts": [
+        { "file": "midnight-68974.text-ruRU.001.cpatch", "size": 1022755733, "md5": "56f4813906e3778632da6e8bbc7d2c4a", "files": 16065, "content": 1022160852 }
+      ]
+    },
+    {
+      "name": "speech-ruRU",
+      "kind": "speech",
+      "locale": "ruRU",
+      "files": 127276,
+      "size": 4482249456,
+      "parts": [
+        { "file": "midnight-68974.speech-ruRU.001.cpatch", "size": 1047470994, "md5": "dc81324c2f0468a1d4f42a28eda2cad1", "files": 39626, "content": 1046004352 },
+        { "file": "midnight-68974.speech-ruRU.002.cpatch", "size": 1047668655, "md5": "30a7649ffb3e1792474395f0ebd0cb4d", "files": 32263, "content": 1046474444 },
+        { "file": "midnight-68974.speech-ruRU.003.cpatch", "size": 1046801602, "md5": "423308dc557b3b42b80e3d8cf8e173e0", "files": 29609, "content": 1045705589 },
+        { "file": "midnight-68974.speech-ruRU.004.cpatch", "size": 1047638857, "md5": "6812f7d6ace533553983b178fdd55a0f", "files": 20660, "content": 1046873957 },
+        { "file": "midnight-68974.speech-ruRU.005.cpatch", "size": 292669348, "md5": "574baad59cdffb60e2c9b50535108fb0", "files": 5118, "content": 292479502 }
+      ]
+    },
+    {
+      "name": "text-zhCN",
+      "kind": "text",
+      "locale": "zhCN",
+      "files": 17058,
+      "size": 2793686928,
+      "parts": [
+        { "file": "midnight-68974.text-zhCN.001.cpatch", "size": 1005081500, "md5": "8de4285ff5c02dbdf72dbe627276d00b", "files": 9, "content": 1005080691 },
+        { "file": "midnight-68974.text-zhCN.002.cpatch", "size": 1037018509, "md5": "c9ee8dd569f1b7dffc01226c3ce49bd9", "files": 23, "content": 1037017182 },
+        { "file": "midnight-68974.text-zhCN.003.cpatch", "size": 751586919, "md5": "21bc964ba7d13823e33d69a2179ef531", "files": 17026, "content": 750956481 }
+      ]
+    },
+    {
+      "name": "speech-zhCN",
+      "kind": "speech",
+      "locale": "zhCN",
+      "files": 125436,
+      "size": 4304186092,
+      "parts": [
+        { "file": "midnight-68974.speech-zhCN.001.cpatch", "size": 1047412991, "md5": "6c4c6f1de9d72c3e7e0eab50461f0394", "files": 42807, "content": 1045828652 },
+        { "file": "midnight-68974.speech-zhCN.002.cpatch", "size": 1047687778, "md5": "6acb43a03f7aa3031bc2927837871dc5", "files": 31722, "content": 1046513584 },
+        { "file": "midnight-68974.speech-zhCN.003.cpatch", "size": 1047735714, "md5": "ac6e62987579b6f1e80093705cdd8e95", "files": 29004, "content": 1046662086 },
+        { "file": "midnight-68974.speech-zhCN.004.cpatch", "size": 1048042884, "md5": "9331ad040a0bb2de11ce320cec86b6bf", "files": 18126, "content": 1047371742 },
+        { "file": "midnight-68974.speech-zhCN.005.cpatch", "size": 113306725, "md5": "0e70686e9301d815dc999f208b8ad490", "files": 3777, "content": 113166496 }
+      ]
+    },
+    {
+      "name": "text-zhTW",
+      "kind": "text",
+      "locale": "zhTW",
+      "files": 16209,
+      "size": 2756839172,
+      "parts": [
+        { "file": "midnight-68974.text-zhTW.001.cpatch", "size": 994614297, "md5": "ee0c3eec02d19a93d6716e6afb2ceab9", "files": 9, "content": 994613488 },
+        { "file": "midnight-68974.text-zhTW.002.cpatch", "size": 1040025313, "md5": "50373e183f0ada7bf73949d5d8397bec", "files": 24, "content": 1040023949 },
+        { "file": "midnight-68974.text-zhTW.003.cpatch", "size": 722199562, "md5": "c6bb695290d4d3f70d826d390c2a5051", "files": 16176, "content": 721600574 }
+      ]
+    },
+    {
+      "name": "speech-zhTW",
+      "kind": "speech",
+      "locale": "zhTW",
+      "files": 125839,
+      "size": 4295035474,
+      "parts": [
+        { "file": "midnight-68974.speech-zhTW.001.cpatch", "size": 1047451137, "md5": "9e8ee524e26f0132b8e5f4c2f3bc74f7", "files": 40623, "content": 1045947606 },
+        { "file": "midnight-68974.speech-zhTW.002.cpatch", "size": 1047634735, "md5": "7ce8bd438ddf2ae0e2e644181841886d", "files": 33708, "content": 1046387059 },
+        { "file": "midnight-68974.speech-zhTW.003.cpatch", "size": 1047755607, "md5": "d2db5920b2e10006bd75bde7cc306b71", "files": 29875, "content": 1046649752 },
+        { "file": "midnight-68974.speech-zhTW.004.cpatch", "size": 1047659249, "md5": "4939cb6966518f072020cd8e2921491e", "files": 18475, "content": 1046975194 },
+        { "file": "midnight-68974.speech-zhTW.005.cpatch", "size": 104534746, "md5": "94412061a78094b340f04afedbb2d658", "files": 3158, "content": 104417420 }
+      ]
+    }
+  ]
+}

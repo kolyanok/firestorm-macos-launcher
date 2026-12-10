@@ -19,6 +19,8 @@ struct LauncherDiagnostics {
 
     enum Operation: String {
         case install = "Install game"
+        case fullDownload = "Download full game data"
+        case mountVolume = "Prepare APFS game volume"
         case selectClient = "Select client"
         case verify = "Verify client"
         case repair = "Repair client"
@@ -50,6 +52,10 @@ struct LauncherDiagnostics {
     /// Report fixed launcher messages or known domains and numeric codes. Never
     /// include unrestricted error messages, userInfo, or game log contents.
     mutating func record(_ operation: Operation, error: Error) {
+        if let failure = error as? APFSGameVolume.CommandFailure {
+            appendIssue("\(operation.rawValue) failed (hdiutil \(APFSVolumeDiagnostics.safeStage(failure.stage)) \(failure.code))")
+            return
+        }
         if let failure = error as? LauncherFailure,
            let message = Self.safeLauncherFailureMessages.first(where: {
                $0 == failure.message || LauncherLocalization.text($0, language: "ru") == failure.message
@@ -57,26 +63,22 @@ struct LauncherDiagnostics {
             appendIssue("\(operation.rawValue) failed. \(message)")
             return
         }
-        let error = error as NSError
-        let domain: String
-        switch error.domain {
-        case NSCocoaErrorDomain: domain = "Cocoa"
-        case NSPOSIXErrorDomain: domain = "POSIX"
-        case NSURLErrorDomain: domain = "URL"
-        default:
+        let chain = Self.safeErrorChain(error)
+        guard !chain.isEmpty else {
             appendIssue("\(operation.rawValue) failed")
             return
         }
-        appendIssue("\(operation.rawValue) failed (\(domain) \(error.code))")
+        appendIssue("\(operation.rawValue) failed (\(chain.joined(separator: " → ")))")
     }
 
     mutating func record(_ operation: Operation, code: Int) {
         appendIssue("\(operation.rawValue) \(code)")
     }
 
-    func report(launcherVersion: String, gameVersion: String?, realmStatus: RealmStatus, loginStatus: LoginStatus) -> String {
+    func report(launcherVersion: String, gameVersion: String?, realmStatus: RealmStatus, loginStatus: LoginStatus,
+                launcherBuild: String? = nil) -> String {
         let system = ProcessInfo.processInfo.operatingSystemVersion
-        let lines = [
+        var lines = [
             "Firestorm Launcher diagnostics",
             "Launcher version: \(Self.safeVersion(launcherVersion))",
             "macOS version: \(system.majorVersion).\(system.minorVersion).\(system.patchVersion)",
@@ -87,8 +89,38 @@ struct LauncherDiagnostics {
             "Login endpoint: \(loginStatus.rawValue)",
             "Recent launcher errors (this session):",
         ]
+        if let launcherBuild, !launcherBuild.isEmpty, launcherBuild.utf8.count <= 12,
+           launcherBuild.utf8.allSatisfy({ (48...57).contains($0) }) {
+            lines.insert("Launcher build: \(launcherBuild)", at: 2)
+        }
         let issues = recentIssues.isEmpty ? ["None recorded"] : recentIssues.reversed().map { "- \($0)" }
         return (lines + issues).joined(separator: "\n")
+    }
+
+    /// Error descriptions and userInfo can contain paths or credentials.
+    /// Preserve only known domain names and numeric codes, with a fixed depth.
+    static func safeErrorChain(_ error: Error) -> [String] {
+        var current: NSError? = error as NSError
+        var seen = Set<ObjectIdentifier>()
+        var values: [String] = []
+        var depth = 0
+        while let value = current, depth < 4 {
+            depth += 1
+            guard seen.insert(ObjectIdentifier(value)).inserted else { break }
+            let domain: String
+            switch value.domain {
+            case NSCocoaErrorDomain: domain = "Cocoa"
+            case NSPOSIXErrorDomain: domain = "POSIX"
+            case NSURLErrorDomain: domain = "URL"
+            default: domain = "Launcher"
+            }
+            // Keep legacy behavior for an unknown top-level Swift error, but
+            // retain a known underlying system cause when one is present.
+            if domain != "Launcher" { values.append("\(domain) \(value.code)") }
+            current = value.userInfo[NSUnderlyingErrorKey] as? NSError
+            if current == nil { break }
+        }
+        return values
     }
 
     private mutating func appendIssue(_ issue: String) {

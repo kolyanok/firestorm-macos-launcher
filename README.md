@@ -6,6 +6,8 @@ An independent native launcher for **Firestorm Midnight / Silvermoon**, targetin
 > After extracting the ZIP, drag **Firestorm Launcher.app** to **Applications** in Finder, then open it from there.
 > Keep `World of Warcraft.app` inside `_midnight_` in your game folder so WoW can find its `Data` folder.
 >
+> Version **1.1.16** adds optional full game-data downloads with pause/resume, parallel verification and persistent diagnostics. External drives can use an automatically created APFS game image. **Remove client…** also removes that image and its launcher metadata, and accepts changed game files.
+>
 > Version **1.1.15** adds the **Add-ons** tab for Midnight. Search Firestorm's catalog, install complete packages, see which add-ons are installed, and move their folders to the Trash from the launcher.
 >
 > Version **1.1.14** adds **Copy diagnostics** and **Remove client…**. Version **1.1.13** adds automatic GitHub release checks and an update-and-restart action. Version **1.1.12** makes Wowhead references in the fixes panel clickable and preserves bold headings and class names. Version **1.1.11** adds the latest Midnight fixes and Silvermoon's live player count and realm status. Version **1.1.10** adds official Firestorm news with pictures, dates, and English/Russian titles. Version **1.1.9** adds interface language selection. Version **1.1.8** fixes `../Data: Read-only file system` after downloading the launcher and the subsequent macOS privacy-check crash during voice-chat initialization. Quit WoW and the older launcher, replace **Firestorm Launcher.app**, and click **Play** for your existing installation.
@@ -13,6 +15,8 @@ An independent native launcher for **Firestorm Midnight / Silvermoon**, targetin
 This repository contains launcher and compatibility-patch source code, build metadata, and development checks. It does **not** contain the World of Warcraft application, game Data, compiled patch libraries, or release archives. The full binary release is a separate download and includes the prepared macOS game application and compatibility patch.
 
 ## Download
+
+**Current release:** [v1.1.16](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16) includes full game-data downloads, external-drive setup, reconnectable paused downloads, parallel archive verification, persistent diagnostics and complete managed-image removal. Stable automatic updates offer this release to older launcher versions.
 
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 
@@ -81,11 +85,27 @@ Use **Locate game…** to select a client folder containing `.fsbuild`, `Data`, 
 
 **Copy diagnostics** copies the launcher and game build, macOS version, launcher architecture, realm and login endpoint status, and recent launcher error categories and codes. The report contains no account details, local paths, or raw logs.
 
-**Remove client…** shows the selected path and asks for confirmation before moving the dedicated Firestorm game folder to the macOS Trash. Close all copies of WoW first. The whole game folder goes to the Trash, including Data, settings, add-ons, and backups. If the client root contains other files, use **Show folder** to review it in Finder.
+**Remove client…** shows the selected path and asks for confirmation before moving it to the macOS Trash. Close all copies of WoW first. For a launcher-created APFS image, the entire sparsebundle and its ownership/lock sidecars go to the Trash after a normal image detach. The backing drive stays connected. Other installations move only the selected game folder. All files inside the selected folder or image are included, even if the game files changed or additional files were added. The launcher checks the selected directory/image identity rather than validating game contents. Empty the Trash to reclaim disk space.
 
 If an older version shows `CASInitialize() failed to create folder ../Data: Read-only file system`, update the launcher to 1.1.8 or later and click **Play**. The corrected launcher starts the existing client executable from `_midnight_`. Launch diagnostics are written to `_midnight_/Logs/GameLaunch.log`.
 
 macOS may request microphone access for WoW's optional in-game voice chat. Choose your preferred access setting in that system prompt.
+
+## Full game data download
+
+After installing the starter client, close World of Warcraft and click **Download full game data** in the Game client card. The launcher downloads Firestorm's official full Midnight data plus the A→D content update for the pinned build. It selects shared assets and the chosen text/voice language; English (UK) uses Firestorm's English (US) asset package.
+
+Allow approximately **130 GB of downloads and 132 GB of additional free space**, depending on language. This optional operation requires **APFS**, including an APFS sparse bundle on an external drive. Existing game data is cloned into a separate staging folder, retained in the final index, and exchanged atomically only after every downloaded part passes its checksum. The macOS application, settings and add-ons are preserved. Existing and newly downloaded archives can contain duplicate assets, so final disk usage can exceed a clean full installation.
+
+The progress bar shows bytes and transfer rate. **Pause** keeps converted archives and the current partial download. Click **Download full game data** again to resume, including after restarting the launcher; keep the original language until completion. Close the game during the operation. The launcher stays open while downloading; pause before quitting.
+
+The official preload primarily covers shared world assets. Small macOS-specific or otherwise missing assets may still stream when the game runs. This does not guarantee a completely offline client.
+
+**Logs** reveals the full-download journal, and **Copy diagnostics** includes the last recorded phase, archive, memory and free-space measurements. Both remain available while downloading. If the launcher closes, reopen it and copy diagnostics before resuming; converted parts remain available for resume.
+
+**External exFAT SSD:** choose a new game folder with **Install location…**, then click **Install game**. The launcher creates a growing APFS sparse bundle beside that location, mounts it and installs inside it. Its virtual limit is 160 GiB; starting the image needs at least 3 GB of free space, and full preload also checks actual backing-drive capacity. The launcher remounts its image after restart and retains paused installation state. If the SSD is unplugged, reconnect it and click **Retry volume**. Existing folders and disk images are preserved.
+
+The manifests, container format, transactional storage and verification limits are described in [docs/full-data-download.md](docs/full-data-download.md).
 
 ## Add-ons
 

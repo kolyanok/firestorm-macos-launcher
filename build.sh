@@ -31,12 +31,15 @@ for architecture in arm64 x86_64; do
 done
 xcrun lipo -create "$stage/FirestormLauncher-arm64" "$stage/FirestormLauncher-x86_64" \
   -output "$app/Contents/MacOS/FirestormLauncher"
-xcrun lipo "$app/Contents/MacOS/FirestormLauncher" -verify_arch arm64 x86_64
+for architecture in arm64 x86_64; do
+  xcrun lipo "$app/Contents/MacOS/FirestormLauncher" -verify_arch "$architecture"
+done
 cp "$project/Info.plist" "$app/Contents/Info.plist"
 for localization in "$project"/Resources/*.lproj; do
   ditto "$localization" "$app/Contents/Resources/$(basename "$localization")"
 done
 cp "$payload/Client.zip" "$payload/client-manifest.json" "$app/Contents/Resources/"
+ditto "$project/Resources/FullDownload" "$app/Contents/Resources/FullDownload"
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --deep --strict --all-architectures "$app"
 cp "$project/README.md" "$release/README.md"
@@ -48,10 +51,11 @@ cp "$project/THIRD_PARTY_NOTICES.md" "$release/THIRD_PARTY_NOTICES.md"
 source="$release/Source"
 mkdir -p "$source/Sources" "$source/Tests" "$source/Resources"
 cp "$project"/Sources/*.swift "$source/Sources/"
-cp "$project"/Tests/*.swift "$source/Tests/"
+cp "$project"/Tests/*.swift "$project"/Tests/*.sh "$source/Tests/"
 cp "$project/test.sh" "$project/build.sh" "$project/Info.plist" \
   "$project/make_icon.swift" "$project/README.md" "$project/LICENSE" "$project/THIRD_PARTY_NOTICES.md" "$source/"
 cp "$payload/client-manifest.json" "$source/Resources/"
+ditto "$project/Resources/FullDownload" "$source/Resources/FullDownload"
 for localization in "$project"/Resources/*.lproj; do
   ditto "$localization" "$source/Resources/$(basename "$localization")"
 done

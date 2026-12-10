@@ -33,6 +33,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private let expected: Int64
     private let cancellation: InstallCancellation
     private let objectName: String
+    private let sessionConfiguration: URLSessionConfiguration?
     private let report: (Int64) -> Void
     private let completion = DispatchSemaphore(value: 0)
     private let chunkSize: Int64 = 8 * 1024 * 1024
@@ -51,12 +52,14 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var lastReport = Date.distantPast
 
     init(url: URL, destination: URL, expected: Int64, cancellation: InstallCancellation,
-         objectName: String, report: @escaping (Int64) -> Void) {
+         objectName: String, sessionConfiguration: URLSessionConfiguration? = nil,
+         report: @escaping (Int64) -> Void) {
         self.url = url
         self.destination = destination
         self.expected = expected
         self.cancellation = cancellation
         self.objectName = objectName
+        self.sessionConfiguration = sessionConfiguration
         self.report = report
     }
 
@@ -86,7 +89,8 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         received = Int64(end)
         report(received)
 
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = sessionConfiguration.map { $0.copy() as! URLSessionConfiguration }
+            ?? URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 45
         configuration.timeoutIntervalForResource = 3600
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
