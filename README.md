@@ -14,6 +14,8 @@ This repository contains launcher and compatibility-patch source code, build met
 
 ## Download
 
+**Full data download testing:** [v1.1.16-preview.3](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.3) fixes growing temporary memory during long downloads and adds persistent progress/resource diagnostics. This is a pre-release; automatic updates continue using stable releases.
+
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 
 One **Universal 2** package contains the launcher and prepared game client for **Intel (`x86_64`) and Apple Silicon (`arm64`)**. Requires macOS 14 or later.
@@ -96,6 +98,8 @@ Allow approximately **130 GB of downloads and 132 GB of additional free space**,
 The progress bar shows bytes and transfer rate. **Pause** keeps converted archives and the current partial download. Click **Download full game data** again to resume, including after restarting the launcher; keep the original language until completion. Close the game during the operation. The launcher stays open while downloading; pause before quitting.
 
 The official preload primarily covers shared world assets. Small macOS-specific or otherwise missing assets may still stream when the game runs. This does not guarantee a completely offline client.
+
+**Logs** reveals the full-download journal, and **Copy diagnostics** includes the last recorded phase, archive, memory and free-space measurements. Both remain available while downloading. If the launcher closes, reopen it and copy diagnostics before resuming; converted parts remain available for resume.
 
 The manifests, container format, transactional storage and verification limits are described in [docs/full-data-download.md](docs/full-data-download.md).
 

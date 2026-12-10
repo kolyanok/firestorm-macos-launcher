@@ -41,3 +41,19 @@ Finalization merges existing mappings and the new archive receipts; later delta 
 Tests cover real pinned manifest selection and chain checks, malformed containers, corrupt payload hashes, pause/cancellation checks, local CASC archive creation, native mapping preservation, receipts and atomic directory exchange. Container layout is derived from the official executable; test containers are synthetic. Full live CDN download and subsequent gameplay must also be tested before treating the feature as production validated.
 
 The official full manifest is filtered for Windows/x86_64. It supplies the shared world data but is not proof that every macOS-specific payload is available locally. Missing platform assets may still stream. The feature does not claim an offline installation.
+
+
+## Investigating an interrupted download
+
+Use **Logs** to reveal `_midnight_/Logs/full-download.log` in the selected installation. This newline-delimited JSON journal is separate from the HTTP transfer log in `.firestorm-full-download/downloads/download.log`, and survives staging cleanup. The active journal rotates at 8 MiB to `full-download.log.previous`. Event details are capped. `full-download-state.json` is an atomic last-state snapshot, updated on phase changes, periodic progress and completion.
+
+The journal identifies the session, launcher version, architecture, PID, OS, game build and locale. Each phase records its archive and part number; checksum events include expected/actual MD5. CASC conversion reports object and byte progress, and finalization reports its current archive/index step. A five-second heartbeat records resident memory, its observed peak, physical footprint, free volume space and elapsed time even while a long verification is still running. Phase boundaries and terminal outcomes flush the journal to disk. An uncompleted prior session is linked to the next session; it is evidence of an interrupted operation, not proof of an out-of-memory termination.
+
+**Copy diagnostics** includes a compact last-download summary after relaunch and remains available during downloads. This summary excludes raw filesystem paths and error descriptions. Local journals may include paths in operating-system errors; inspect these files before sharing them. A clean pause, handled failure and completed download have distinct recorded outcomes. A process killed by macOS cannot write its own final error; its last heartbeat/phase and PID allow correlation with system reports.
+
+Repeated Foundation file reads in one long background task previously retained autoreleased buffers. Reads, hashing, parser entries, CASC object conversion and archive finalization now drain bounded autorelease pools. Verification retains MD5/SHA-256 checks and committed resume receipts. A bounded regression probe of 100 repeated 4 MiB checks stabilized around 15 MB RSS after the fix; the previous implementation reached approximately 424 MB. This identifies a real memory-growth bug but does not establish the termination reason on another computer.
+
+
+### Optional large archive smoke test
+
+Run `bash Tests/stress-test.sh` on macOS to exercise a synthetic part with the reported common.100 scale: 6252 unique BLTE objects and 1,046,199,199 content bytes. It requires at least 3.5 GB of temporary free space, writes approximately 2.1 GB temporarily and removes its fixtures on exit. A 256 MiB RSS watchdog stops an unexpected runaway before it grows without bound. The test verifies the full container MD5, parser totals, interrupted CASC write cleanup, committed SHA-256 receipts, cancellation without losing a committed archive, resume verification and all 16 final mapping tables. It does not contact Firestorm or modify installed game data.

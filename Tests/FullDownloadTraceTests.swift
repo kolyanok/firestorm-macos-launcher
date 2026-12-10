@@ -1,0 +1,179 @@
+import Foundation
+import Darwin
+
+/// Uses synthetic installations and bounded temporary files. These checks do
+/// not install a game, contact Firestorm, or read the user's real game logs.
+enum FullDownloadTraceTests {
+    static func run() throws -> Int {
+        var checks = 0
+        func expect(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
+            checks += 1
+            if try !condition() { throw LauncherFailure("Full download trace test failed: " + message) }
+        }
+        let files = FileManager.default
+        let temporary = files.temporaryDirectory.appendingPathComponent("firestorm-trace-tests-" + UUID().uuidString)
+        try files.createDirectory(at: temporary, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: temporary) }
+        func game(_ name: String) throws -> GameInstallation {
+            let root = temporary.appendingPathComponent(name)
+            let product = root.appendingPathComponent("_midnight_")
+            try files.createDirectory(at: product, withIntermediateDirectories: true)
+            return GameInstallation(root: root, product: product,
+                app: product.appendingPathComponent("World of Warcraft.app"), version: GameInstallation.supportedVersion)
+        }
+        func stateURL(_ game: GameInstallation) -> URL { game.logs.appendingPathComponent("full-download-state.json") }
+        func readState(_ game: GameInstallation) throws -> FullDownloadTrace.State {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            return try decoder.decode(FullDownloadTrace.State.self, from: Data(contentsOf: stateURL(game)))
+        }
+        func writeState(_ state: FullDownloadTrace.State, in game: GameInstallation) throws {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(state).write(to: stateURL(game), options: .atomic)
+        }
+        func events(_ game: GameInstallation) throws -> [[String: Any]] {
+            let data = try Data(contentsOf: game.logs.appendingPathComponent("full-download.log"))
+            return try data.split(separator: 0x0a).map { line in
+                guard let object = try JSONSerialization.jsonObject(with: Data(line)) as? [String: Any] else {
+                    throw LauncherFailure("Diagnostic log entry is not a JSON object")
+                }
+                return object
+            }
+        }
+
+        let active = try game("active")
+        let trace = try FullDownloadTrace(in: active, locale: "ruRU", heartbeatInterval: 0)
+        try expect(!trace.previousRunWasInterrupted, "first run does not report an interruption")
+        let initial = try readState(active)
+        try expect(UUID(uuidString: initial.session) != nil, "session identity is durable")
+        try expect(initial.outcome == "running" && initial.phase == "starting", "initial state is durable before any transfer")
+        try expect(initial.gameBuild == GameInstallation.supportedVersion && initial.locale == "ruRU", "build and language identify the traced operation")
+        try expect(initial.pid == ProcessInfo.processInfo.processIdentifier, "state records the process to correlate OS termination reports")
+        try expect(["arm64", "x86_64"].contains(initial.architecture), "process architecture recorded")
+        try expect(initial.residentBytes > 0 && initial.peakResidentBytes >= initial.residentBytes, "resident memory and peak are sampled")
+        try expect(initial.physicalFootprintBytes > 0, "physical footprint is sampled")
+        try expect(initial.freeBytes == -1 || initial.freeBytes >= 0, "free space is sampled or explicitly unavailable")
+        trace.phase("archive_conversion", file: "/private/secret-account/game/part.003.cpatch", part: 3, parts: 140,
+                    fields: ["attempt": "2", "private_path": "/private/secret-account/game"])
+        trace.progress(1234, total: 9000, object: 7, objects: 80)
+        trace.record("checkpoint")
+        let conversion = try readState(active)
+        try expect(conversion.session == initial.session && conversion.phase == "archive_conversion", "phase transition remains in the same session")
+        try expect(conversion.file == "part.003.cpatch" && conversion.part == 3 && conversion.parts == 140, "archive progress persists only the basename")
+        try expect(conversion.processedBytes == 1234 && conversion.totalBytes == 9000 && conversion.object == 7 && conversion.objects == 80, "byte and object progress survive loss of the process")
+        let activeSummary = FullDownloadTrace.summary(in: active) ?? ""
+        try expect(activeSummary.contains("No completion recorded (active or interrupted)"), "an unfinished snapshot does not claim a specific termination cause")
+        try expect(activeSummary.contains("Part: 3/140") && activeSummary.contains("Object: 7/80") && activeSummary.contains("Bytes: 1234/9000"), "shareable summary includes useful progress")
+        try expect(!activeSummary.contains("secret-account") && !activeSummary.contains("/private/"), "summary excludes raw archive paths and local event details")
+        trace.phase("publication")
+        let publication = try readState(active)
+        try expect(publication.file == nil && publication.processedBytes == nil && publication.object == nil, "phase changes do not mislabel old archive progress as current")
+        trace.finish("completed")
+        let completedSummary = FullDownloadTrace.summary(in: active) ?? ""
+        try expect(completedSummary.contains("Status: completed"), "completed outcome persists")
+        trace.finish("failed", error: NSError(domain: NSPOSIXErrorDomain, code: 5))
+        trace.record("late_record")
+        try expect(try readState(active).outcome == "completed", "late callbacks cannot overwrite a completed outcome")
+        try expect(try events(active).last?["event"] as? String == "session_completed", "completion is the last durable event")
+
+        let lifecycle = try game("lifecycle")
+        var interruptedSession = ""
+        do {
+            let abandoned = try FullDownloadTrace(in: lifecycle, locale: "enUS", heartbeatInterval: 0)
+            abandoned.phase("archive_download", file: "part.001.cpatch", part: 1, parts: 140)
+            interruptedSession = try readState(lifecycle).session
+            // Deinitialization intentionally leaves an unfinished run, as a
+            // process kill would: no inferred error or OOM code is invented.
+        }
+        do {
+            let resumed = try FullDownloadTrace(in: lifecycle, locale: "enUS", heartbeatInterval: 0)
+            try expect(resumed.previousRunWasInterrupted, "unfinished previous run is detected when resuming")
+            try expect(try readState(lifecycle).session != interruptedSession, "a resumed launch creates a new diagnostic session")
+            resumed.finish("paused")
+        }
+        for outcome in ["completed", "paused", "failed"] {
+            do {
+                let next = try FullDownloadTrace(in: lifecycle, locale: "enUS", heartbeatInterval: 0)
+                try expect(!next.previousRunWasInterrupted, "an explicit outcome is not reported as an interrupted process")
+                next.finish(outcome)
+            }
+            try expect(try readState(lifecycle).outcome == outcome, "explicit " + outcome + " outcome is persisted")
+            try expect(FullDownloadTrace.summary(in: lifecycle)?.contains("Status: " + outcome) == true, "summary distinguishes " + outcome)
+        }
+
+        let privacy = try game("privacy")
+        let privateTrace = try FullDownloadTrace(in: privacy, locale: "enUS", heartbeatInterval: 0)
+        privateTrace.phase("archive_verification", file: "/Users/private-user/Documents/part.099.cpatch", part: 99, parts: 140)
+        let privateError = NSError(domain: "/Users/private-user/secret-domain", code: 4321,
+            userInfo: [NSLocalizedDescriptionKey: "account@example.com private-token /Users/private-user/secret-client"])
+        privateTrace.finish("failed", error: privateError)
+        let privateSummary = FullDownloadTrace.summary(in: privacy) ?? ""
+        try expect(privateSummary.contains("Archive: part.099.cpatch") && privateSummary.contains("Error: Launcher 4321"), "summary retains a sanitized filename and numeric error")
+        for secret in ["/Users/", "private-user", "account@example.com", "private-token", "secret-domain"] {
+            try expect(!privateSummary.contains(secret), "summary omits private text: " + secret)
+        }
+        var mutated = try readState(privacy)
+        mutated.file = "/Users/another-user/account@example.com"
+        mutated.errorDomain = "secret-domain"
+        try writeState(mutated, in: privacy)
+        let sanitized = FullDownloadTrace.summary(in: privacy) ?? ""
+        try expect(sanitized.contains("Archive: Unknown") && sanitized.contains("Error: Launcher 4321"), "summary sanitizes persisted state rather than trusting its strings")
+        for secret in ["another-user", "account@example.com", "secret-domain"] {
+            try expect(!sanitized.contains(secret), "edited state cannot leak private summary text: " + secret)
+        }
+        mutated.phase = "phase\nInjected: /Users/private-user"
+        try writeState(mutated, in: privacy)
+        try expect(FullDownloadTrace.summary(in: privacy) == nil, "untrusted phase text cannot inject summary lines")
+        mutated.phase = "archive_verification"
+        mutated.session = "not-a-session\nprivate-token"
+        try writeState(mutated, in: privacy)
+        try expect(FullDownloadTrace.summary(in: privacy) == nil, "malformed session identifiers are rejected")
+        let oversized = try FileHandle(forWritingTo: stateURL(privacy))
+        try oversized.truncate(atOffset: 65_537)
+        try oversized.close()
+        try expect(FullDownloadTrace.summary(in: privacy) == nil, "oversized persisted state is rejected within a fixed read bound")
+
+        let heartbeatGame = try game("heartbeat")
+        let heartbeat = try FullDownloadTrace(in: heartbeatGame, locale: "enUS", heartbeatInterval: 0.05)
+        heartbeat.phase("archive_conversion", file: "part.010.cpatch", part: 10, parts: 140)
+        heartbeat.progress(600, total: 1000, object: 9, objects: 20)
+        let deadline = Date().addingTimeInterval(3)
+        var heartbeatPersisted = false
+        repeat {
+            if let state = try? readState(heartbeatGame), state.processedBytes == 600,
+               let log = try? events(heartbeatGame), log.contains(where: { $0["event"] as? String == "heartbeat" }) {
+                heartbeatPersisted = true
+                break
+            }
+            usleep(10_000)
+        } while Date() < deadline
+        heartbeat.finish("paused")
+        try expect(heartbeatPersisted, "background heartbeat persists progress even without a normal transfer checkpoint")
+        try expect(try readState(heartbeatGame).outcome == "paused", "heartbeat cannot overwrite a terminal outcome")
+
+        let rotationGame = try game("rotation")
+        try files.createDirectory(at: rotationGame.logs, withIntermediateDirectories: true)
+        let log = rotationGame.logs.appendingPathComponent("full-download.log")
+        try Data("old-session-marker\n".utf8).write(to: log)
+        let sparseSeedSize: UInt64 = 8 * 1024 * 1024 + 73
+        let seed = try FileHandle(forWritingTo: log)
+        try seed.truncate(atOffset: sparseSeedSize)
+        try seed.close()
+        let rotating = try FullDownloadTrace(in: rotationGame, locale: "enUS", heartbeatInterval: 0)
+        rotating.phase("archive_download", file: "part.001.cpatch")
+        rotating.finish("paused")
+        let size = (try files.attributesOfItem(atPath: log.path)[.size] as? NSNumber)?.uint64Value ?? UInt64.max
+        let previous = log.appendingPathExtension("previous")
+        let previousSize = (try files.attributesOfItem(atPath: previous.path)[.size] as? NSNumber)?.uint64Value ?? 0
+        try expect(size > 0 && size <= 8 * 1024 * 1024, "active log is bounded after rotating an oversized seeded file")
+        try expect(previousSize == sparseSeedSize, "rotation retains the prior diagnostic session")
+        let archived = try FileHandle(forReadingFrom: previous)
+        let marker = try archived.read(upToCount: 19)
+        try archived.close()
+        try expect(marker == Data("old-session-marker\n".utf8), "rotation preserves old bytes without loading the log into memory")
+        try expect(try events(rotationGame).last?["event"] as? String == "session_paused", "new log remains parseable after rotation")
+        try expect(try readState(rotationGame).outcome == "paused", "atomic state snapshot remains available after log rotation")
+        return checks
+    }
+}

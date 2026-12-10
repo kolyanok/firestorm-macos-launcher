@@ -116,13 +116,32 @@ final class FullClientDownloader {
 
     func download(in game: GameInstallation, locale: String, cancellation: InstallCancellation,
                   progress: @escaping (InstallProgress) -> Void) throws {
-        let plan = try FullDownloadPlan.bundled(in: resources, locale: locale)
-        let files = FileManager.default
-        let root = game.root.standardizedFileURL
-        _ = try GameInstallation.inspect(root)
-        let lock = try LauncherCore().acquireLock(root)
+        _ = try GameInstallation.inspect(game.root)
+        let lock = try LauncherCore().acquireLock(game.root)
         defer { LauncherCore.releaseLock(lock) }
         try requireStopped()
+        let trace = try FullDownloadTrace(in: game, locale: locale)
+        if trace.previousRunWasInterrupted {
+            progress(.init(message: L("The previous full download ended unexpectedly. Resuming saved data; diagnostic logging is active."),
+                           completedBytes: 0, totalBytes: 0, bytesPerSecond: 0))
+        }
+        do {
+            try performDownload(in: game, locale: locale, cancellation: cancellation, trace: trace, progress: progress)
+            trace.finish("completed")
+        } catch {
+            trace.finish(cancellation.isCancelled ? "paused" : "failed", error: error)
+            throw error
+        }
+    }
+
+    private func performDownload(in game: GameInstallation, locale: String, cancellation: InstallCancellation,
+                                 trace: FullDownloadTrace, progress: @escaping (InstallProgress) -> Void) throws {
+        trace.phase("load_plan")
+        let plan = try FullDownloadPlan.bundled(in: resources, locale: locale)
+        trace.record("plan_loaded", fields: ["parts": String(plan.transfers.count), "bytes": String(plan.totalBytes),
+                                             "build_config": CleanInstaller.build, "cdn_config": CleanInstaller.cdn])
+        let files = FileManager.default
+        let root = game.root.standardizedFileURL
         let metadata = try String(contentsOf: root.appendingPathComponent(".fsbuild"), encoding: .utf8)
         guard Self.hasPinnedBuild(metadata) else {
             throw LauncherFailure(L("The selected client does not use the supported Firestorm data configuration."))
@@ -144,6 +163,7 @@ final class FullClientDownloader {
         try LauncherCore.ensureMutablePath(checkpointURL, root: stage)
         let stagedData = stage.appendingPathComponent("Data", isDirectory: true)
         let stagedStorage = stagedData.appendingPathComponent("data", isDirectory: true)
+        trace.phase("read_checkpoint")
         var checkpoint: Checkpoint
         if files.fileExists(atPath: checkpointURL.path) {
             checkpoint = try JSONDecoder().decode(Checkpoint.self, from: Data(contentsOf: checkpointURL))
@@ -161,6 +181,7 @@ final class FullClientDownloader {
             try JSONEncoder().encode(checkpoint).write(to: checkpointURL, options: .atomic)
         }
         if !checkpoint.snapshotReady {
+            trace.phase("prepare_snapshot")
             try cancellation.check()
             let available = try root.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
                 .volumeAvailableCapacityForImportantUsage ?? 0
@@ -175,6 +196,7 @@ final class FullClientDownloader {
             try Self.requireRegularTree(installedData)
             try Self.requireRegularTree(stage)
             if files.fileExists(atPath: stagedData.path) { try files.removeItem(at: stagedData) }
+            trace.phase("clone_data")
             let copy = try LauncherCore.run("/bin/cp", ["-cR", installedData.path, stagedData.path], allowFailure: true)
             guard copy.status == 0 else {
                 throw LauncherFailure(L("Full data download requires an APFS game volume with support for independent copies."))
@@ -182,6 +204,7 @@ final class FullClientDownloader {
             try cancellation.check()
             let oldSnapshot = stagedStorage.appendingPathComponent(".firestorm-existing.entries")
             if files.fileExists(atPath: oldSnapshot.path) { try files.removeItem(at: oldSnapshot) }
+            trace.phase("snapshot_indices")
             try CASCStorage.snapshotExisting(in: stagedStorage, cancellation: cancellation)
             checkpoint.snapshotReady = true
             try JSONEncoder().encode(checkpoint).write(to: checkpointURL, options: .atomic)
@@ -197,74 +220,111 @@ final class FullClientDownloader {
         var networkBytes: Int64 = 0
         var archives: [Int] = []
         for (index, transfer) in plan.transfers.enumerated() {
-            try cancellation.check()
-            let number = checkpoint.firstArchive + index
-            guard number < 1024 else { throw LauncherFailure(L("The game data contains too many local archives for a full download.")) }
-            archives.append(number)
-            progress(.init(message: LF("Checking %@…", transfer.part.file), completedBytes: finished,
-                           totalBytes: plan.totalBytes, bytesPerSecond: 0))
-            if !CASCStorage.archiveIsComplete(in: stagedStorage, number: number) {
-                let file = cache.appendingPathComponent(transfer.part.file)
-                if files.fileExists(atPath: file.path), !(try Self.validPart(file, part: transfer.part, cancellation: cancellation)) {
-                    try files.removeItem(at: file)
+            try autoreleasepool {
+                try cancellation.check()
+                let number = checkpoint.firstArchive + index
+                guard number < 1024 else { throw LauncherFailure(L("The game data contains too many local archives for a full download.")) }
+                archives.append(number)
+                progress(.init(message: LF("Checking %@…", transfer.part.file), completedBytes: finished,
+                               totalBytes: plan.totalBytes, bytesPerSecond: 0))
+                trace.phase("resume_verify", file: transfer.part.file, part: index + 1, parts: plan.transfers.count,
+                            fields: ["local_archive": String(format: "data.%03d", number)])
+                let complete = CASCStorage.archiveIsComplete(in: stagedStorage, number: number, cancellation: cancellation) { checked, total in
+                    trace.progress(Int64(checked), total: Int64(total))
                 }
-                if !files.fileExists(atPath: file.path) {
-                    var lastError: Error?
-                    for attempt in 0..<3 {
-                        try cancellation.check()
-                        var previous: Int64 = 0
-                        do {
-                            try StreamDownload(url: transfer.url, destination: file, expected: transfer.part.size,
-                                               cancellation: cancellation, objectName: transfer.part.file) { received in
-                                networkBytes += max(0, received - previous); previous = received
-                                progress(.init(message: LF("Downloading %@…", transfer.part.file),
-                                               completedBytes: finished + received, totalBytes: plan.totalBytes,
-                                               bytesPerSecond: Double(networkBytes) / max(0.1, Date().timeIntervalSince(start))))
-                            }.perform()
-                            guard try Self.validPart(file, part: transfer.part, cancellation: cancellation) else {
-                                try files.removeItem(at: file)
-                                throw LauncherFailure(L("A full game archive failed its checksum. Retry the download."))
-                            }
-                            lastError = nil
-                            break
-                        } catch {
-                            lastError = error
-                            if cancellation.isCancelled { throw error }
-                            if attempt < 2 {
-                                progress(.init(message: LF("Connection interrupted. Retrying %@…", transfer.part.file),
-                                               completedBytes: finished, totalBytes: plan.totalBytes, bytesPerSecond: 0))
-                            }
+                try cancellation.check()
+                trace.record(complete ? "resume_archive_valid" : "resume_archive_incomplete")
+                if !complete {
+                    let file = cache.appendingPathComponent(transfer.part.file)
+                    if files.fileExists(atPath: file.path) {
+                        trace.phase("verify_cached_part", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
+                        if !(try Self.validPart(file, part: transfer.part, cancellation: cancellation, trace: trace)) {
+                            trace.record("cached_part_rejected")
+                            try files.removeItem(at: file)
                         }
                     }
-                    if let lastError { throw lastError }
+                    if !files.fileExists(atPath: file.path) {
+                        var lastError: Error?
+                        for attempt in 0..<3 {
+                            try cancellation.check()
+                            trace.phase("download_part", file: transfer.part.file, part: index + 1, parts: plan.transfers.count,
+                                        fields: ["attempt": String(attempt + 1), "expected_size": String(transfer.part.size), "expected_md5": transfer.part.md5])
+                            var previous: Int64? = nil
+                            do {
+                                try StreamDownload(url: transfer.url, destination: file, expected: transfer.part.size,
+                                                   cancellation: cancellation, objectName: transfer.part.file) { received in
+                                    if let previous { networkBytes += max(0, received - previous) }
+                                    previous = received
+                                    trace.progress(received, total: transfer.part.size)
+                                    progress(.init(message: LF("Downloading %@…", transfer.part.file),
+                                                   completedBytes: finished + received, totalBytes: plan.totalBytes,
+                                                   bytesPerSecond: Double(networkBytes) / max(0.1, Date().timeIntervalSince(start))))
+                                }.perform()
+                                trace.phase("verify_part", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
+                                guard try Self.validPart(file, part: transfer.part, cancellation: cancellation, trace: trace) else {
+                                    try files.removeItem(at: file)
+                                    throw LauncherFailure(L("A full game archive failed its checksum. Retry the download."))
+                                }
+                                lastError = nil
+                                break
+                            } catch {
+                                lastError = error
+                                trace.record("download_attempt_failed", fields: ["attempt": String(attempt + 1), "error": error.localizedDescription])
+                                if cancellation.isCancelled { throw error }
+                                if attempt < 2 {
+                                    progress(.init(message: LF("Connection interrupted. Retrying %@…", transfer.part.file),
+                                                   completedBytes: finished, totalBytes: plan.totalBytes, bytesPerSecond: 0))
+                                }
+                            }
+                        }
+                        if let lastError { throw lastError }
+                    }
+                    progress(.init(message: LF("Installing %@…", transfer.part.file), completedBytes: finished + transfer.part.size,
+                                   totalBytes: plan.totalBytes, bytesPerSecond: 0))
+                    trace.phase("parse_patch", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
+                    let entries = try CPatchArchive.read(file).filter { $0.kind == 1 }
+                    trace.record("patch_parsed", fields: ["objects": String(entries.count), "content_bytes": String(entries.reduce(UInt64(0), { $0 + $1.length }))])
+                    guard entries.count == transfer.part.files,
+                          entries.reduce(UInt64(0), { $0 + $1.length }) == UInt64(transfer.part.content) else {
+                        throw LauncherFailure(L("A full game archive does not match its manifest."))
+                    }
+                    let spans = entries.map { CASCSpan(key: $0.key, offset: $0.offset, length: $0.length) }
+                    trace.phase("write_casc", file: transfer.part.file, part: index + 1, parts: plan.transfers.count,
+                                fields: ["archive": String(format: "data.%03d", number), "objects": String(spans.count)])
+                    try CASCStorage.writeArchive(in: stagedStorage, number: number, source: file,
+                                                 objects: spans, cancellation: cancellation) { object, objects, bytes in
+                        trace.progress(Int64(bytes), total: transfer.part.content + 30 * Int64(transfer.part.files), object: object, objects: objects)
+                        trace.record("casc_progress", durable: false)
+                    }
+                    trace.record("casc_archive_committed")
+                    // At most one .cpatch container is retained; converted archives
+                    // and their verified receipts survive pause and app restarts.
+                    trace.phase("remove_container", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
+                    try files.removeItem(at: file)
                 }
-                progress(.init(message: LF("Installing %@…", transfer.part.file), completedBytes: finished + transfer.part.size,
-                               totalBytes: plan.totalBytes, bytesPerSecond: 0))
-                let entries = try CPatchArchive.read(file).filter { $0.kind == 1 }
-                guard entries.count == transfer.part.files,
-                      entries.reduce(UInt64(0), { $0 + $1.length }) == UInt64(transfer.part.content) else {
-                    throw LauncherFailure(L("A full game archive does not match its manifest."))
-                }
-                let spans = entries.map { CASCSpan(key: $0.key, offset: $0.offset, length: $0.length) }
-                try CASCStorage.writeArchive(in: stagedStorage, number: number, source: file,
-                                             objects: spans, cancellation: cancellation)
-                // At most one .cpatch container is retained; converted archives
-                // and their verified receipts survive pause and app restarts.
-                try files.removeItem(at: file)
+                trace.record("part_complete")
             }
             finished += transfer.part.size
         }
         try cancellation.check()
         progress(.init(message: L("Building the full game data index…"), completedBytes: finished,
                        totalBytes: plan.totalBytes, bytesPerSecond: 0))
-        try CASCStorage.finalizeArchives(in: stagedStorage, numbers: archives, cancellation: cancellation)
+        trace.phase("finalize_indices", parts: plan.transfers.count)
+        try CASCStorage.finalizeArchives(in: stagedStorage, numbers: archives, cancellation: cancellation) { completed, total in
+            trace.progress(Int64(completed), total: Int64(total))
+            trace.record("finalize_progress", durable: false)
+        }
+        trace.record("indices_complete")
         try JSONEncoder().encode(Completion(build: CleanInstaller.build, locale: locale))
             .write(to: stagedData.appendingPathComponent(markerName), options: .atomic)
         try cancellation.check()
         try requireStopped()
+        trace.phase("publish_data")
         try Self.publish(stagedData: stagedData, installedData: installedData)
+        trace.record("data_published")
         // Publication committed. A cleanup failure must never report a failed
         // download or roll back a complete, usable Data directory.
+        trace.phase("cleanup")
         try? files.removeItem(at: stage)
         progress(.init(message: L("Full game data installed. Ready to play."), completedBytes: finished,
                        totalBytes: plan.totalBytes, bytesPerSecond: 0))
@@ -289,18 +349,27 @@ final class FullClientDownloader {
         }
     }
 
-    static func validPart(_ file: URL, part: FullDownloadPlan.Part, cancellation: InstallCancellation) throws -> Bool {
+    static func validPart(_ file: URL, part: FullDownloadPlan.Part, cancellation: InstallCancellation,
+                          trace: FullDownloadTrace? = nil) throws -> Bool {
         let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
         guard attrs[.type] as? FileAttributeType == .typeRegular,
               (attrs[.size] as? NSNumber)?.int64Value == part.size else { return false }
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hash = Insecure.MD5()
-        while let data = try handle.read(upToCount: 4 * 1024 * 1024), !data.isEmpty {
+        var checked: Int64 = 0
+        while try autoreleasepool(invoking: { () throws -> Bool in
             try cancellation.check()
+            guard let data = try handle.read(upToCount: 4 * 1024 * 1024), !data.isEmpty else { return false }
             hash.update(data: data)
-        }
-        return hash.finalize().map { String(format: "%02x", $0) }.joined() == part.md5
+            checked += Int64(data.count)
+            trace?.progress(checked, total: part.size)
+            return true
+        }) {}
+        let actual = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        trace?.record("part_checksum", fields: ["expected_md5": part.md5, "actual_md5": actual,
+                                               "bytes": String(checked), "match": String(actual == part.md5)])
+        return actual == part.md5
     }
 
     static func requireRegularTree(_ root: URL) throws {

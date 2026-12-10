@@ -47,8 +47,10 @@ enum CPatchArchive {
         let metadataCount = try cursor.integer(4)
         guard metadataCount <= 4096 else { throw invalid() }
         for _ in 0..<metadataCount {
-            _ = try cursor.string(maximum: 4096)
-            _ = try cursor.string(maximum: 1_048_576)
+            try autoreleasepool {
+                _ = try cursor.string(maximum: 4096)
+                _ = try cursor.string(maximum: 1_048_576)
+            }
         }
         let count = try cursor.integer(8)
         guard count == headerCount, count <= maximumEntries,
@@ -56,15 +58,20 @@ enum CPatchArchive {
         var entries: [CPatchEntry] = []
         entries.reserveCapacity(Int(count))
         for _ in 0..<count {
-            let kind = UInt8(try cursor.integer(1))
-            guard (1...4).contains(kind) else { throw invalid() }
-            let key = try cursor.take(16).map { String(format: "%02x", $0) }.joined()
-            let offset = try cursor.integer(8)
-            let length = try cursor.integer(8)
-            let name = try cursor.string(maximum: 4096)
-            guard offset >= 64, offset <= tocOffset, length <= tocOffset - offset,
-                  kind != 1 || length >= 9 else { throw invalid() }
-            entries.append(CPatchEntry(kind: kind, key: key, offset: offset, length: length, name: name))
+            let entry = try autoreleasepool { () throws -> CPatchEntry in
+                let kind = UInt8(try cursor.integer(1))
+                guard (1...4).contains(kind) else { throw invalid() }
+                let keyBytes = try cursor.take(16)
+                let hex = Array("0123456789abcdef".utf8)
+                let key = String(decoding: keyBytes.flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }, as: UTF8.self)
+                let offset = try cursor.integer(8)
+                let length = try cursor.integer(8)
+                let name = try cursor.string(maximum: 4096)
+                guard offset >= 64, offset <= tocOffset, length <= tocOffset - offset,
+                      kind != 1 || length >= 9 else { throw invalid() }
+                return CPatchEntry(kind: kind, key: key, offset: offset, length: length, name: name)
+            }
+            entries.append(entry)
         }
         guard cursor.remaining == 0 else { throw invalid() }
         // Every item emitted by the official writer owns its payload range.
@@ -90,8 +97,11 @@ enum CPatchArchive {
         }
 
         mutating func integer(_ width: Int) throws -> UInt64 {
-            let data = try take(width)
-            return data.enumerated().reduce(UInt64(0)) { $0 | UInt64($1.element) << ($1.offset * 8) }
+            guard (1...8).contains(width), width <= remaining else { throw CPatchArchive.invalid() }
+            var value: UInt64 = 0
+            for index in 0..<width { value |= UInt64(bytes[offset + index]) << (index * 8) }
+            offset += width
+            return value
         }
 
         mutating func string(maximum: Int) throws -> String {
@@ -109,8 +119,10 @@ enum CPatchArchive {
         var result = Data()
         result.reserveCapacity(count)
         while result.count < count {
-            guard let next = try file.read(upToCount: count - result.count), !next.isEmpty else { throw invalid() }
-            result.append(next)
+            try autoreleasepool {
+                guard let next = try file.read(upToCount: count - result.count), !next.isEmpty else { throw invalid() }
+                result.append(next)
+            }
         }
         return result
     }

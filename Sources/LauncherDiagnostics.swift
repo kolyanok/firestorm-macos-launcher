@@ -19,6 +19,7 @@ struct LauncherDiagnostics {
 
     enum Operation: String {
         case install = "Install game"
+        case fullDownload = "Download full game data"
         case selectClient = "Select client"
         case verify = "Verify client"
         case repair = "Repair client"

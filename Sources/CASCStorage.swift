@@ -67,28 +67,37 @@ enum CASCStorage {
     /// receipt is published last and is the resumable transaction boundary.
     /// This API is for an isolated staging directory, never a live Data store.
     static func writeArchive(in directory: URL, number: Int, source: URL,
-                             objects: [CASCSpan], cancellation: InstallCancellation) throws {
+                             objects: [CASCSpan], cancellation: InstallCancellation,
+                             progress: ((Int, Int, UInt64) -> Void)? = nil) throws {
         let sources = try objects.map {
             FullSource(key: try decodeKey($0.key), file: source, offset: $0.offset, length: $0.length)
         }
-        try writeFullArchive(in: directory, number: number, sources: sources, cancellation: cancellation)
+        try writeFullArchive(in: directory, number: number, sources: sources, cancellation: cancellation, progress: progress)
     }
 
     static func writeObjects(in directory: URL, number: Int, objects: [CASCObject],
                              cancellation: InstallCancellation) throws {
         let sources = try objects.map { object -> FullSource in
-            let attributes = try FileManager.default.attributesOfItem(atPath: object.file.path)
-            guard attributes[.type] as? FileAttributeType == .typeRegular,
-                  let length = attributes[.size] as? NSNumber else {
-                throw LauncherFailure(L("A downloaded CASC object is not a regular file."))
+            try autoreleasepool {
+                let attributes = try FileManager.default.attributesOfItem(atPath: object.file.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular,
+                      let length = attributes[.size] as? NSNumber else {
+                    throw LauncherFailure(L("A downloaded CASC object is not a regular file."))
+                }
+                return FullSource(key: try decodeKey(object.key), file: object.file, offset: 0, length: length.uint64Value)
             }
-            return FullSource(key: try decodeKey(object.key), file: object.file, offset: 0, length: length.uint64Value)
         }
-        try writeFullArchive(in: directory, number: number, sources: sources, cancellation: cancellation)
+        try writeFullArchive(in: directory, number: number, sources: sources, cancellation: cancellation, progress: nil)
     }
 
-    static func archiveIsComplete(in directory: URL, number: Int) -> Bool {
-        (try? readReceipt(in: directory, number: number)) != nil
+    static func archiveIsComplete(in directory: URL, number: Int,
+                                  cancellation: InstallCancellation? = nil,
+                                  progress: ((UInt64, UInt64) -> Void)? = nil) -> Bool {
+        // Foundation's file reads return autoreleased buffers on macOS. The
+        // caller can run hundreds of these checks in a single background job.
+        autoreleasepool {
+            (try? readReceipt(in: directory, number: number, cancellation: cancellation, progress: progress)) != nil
+        }
     }
 
     static func nextArchiveNumber(in directory: URL) throws -> Int {
@@ -240,7 +249,8 @@ enum CASCStorage {
     }
 
     private static func writeFullArchive(in directory: URL, number: Int, sources: [FullSource],
-                                         cancellation: InstallCancellation) throws {
+                                         cancellation: InstallCancellation,
+                                         progress: ((Int, Int, UInt64) -> Void)?) throws {
         let files = FileManager.default
         guard directory.isFileURL, (0..<1024).contains(number), sources.count <= 2_000_000 else {
             throw LauncherFailure(L("Invalid full-download CASC archive."))
@@ -255,7 +265,10 @@ enum CASCStorage {
         let receiptURL = directory.appendingPathComponent(String(format: ".firestorm-archive-%03d.entries", number))
         try LauncherCore.ensureMutablePath(archiveURL, root: directory)
         try LauncherCore.ensureMutablePath(receiptURL, root: directory)
-        if archiveIsComplete(in: directory, number: number) { return }
+        if archiveIsComplete(in: directory, number: number, cancellation: cancellation) { return }
+        // A cancelled checksum check is not evidence of a damaged archive.
+        // Preserve the committed archive and receipt until resume can verify.
+        try cancellation.check()
         // An unfinished prior attempt belongs only to this isolated stage.
         for file in [archiveURL, receiptURL] where files.fileExists(atPath: file.path) {
             try files.removeItem(at: file)
@@ -263,21 +276,24 @@ enum CASCStorage {
         var total: UInt64 = 0
         var keys = Set<Data>()
         for source in sources {
-            guard source.file.isFileURL, source.length >= 9,
-                  source.length <= UInt64(UInt32.max) - spanHeaderSize,
-                  total <= segmentSize - spanHeaderSize,
-                  source.length <= segmentSize - spanHeaderSize - total,
-                  keys.insert(Data(source.key)).inserted else {
-                throw LauncherFailure(L("The downloaded part does not fit a CASC archive or contains duplicate keys."))
+            try autoreleasepool {
+                try cancellation.check()
+                guard source.file.isFileURL, source.length >= 9,
+                      source.length <= UInt64(UInt32.max) - spanHeaderSize,
+                      total <= segmentSize - spanHeaderSize,
+                      source.length <= segmentSize - spanHeaderSize - total,
+                      keys.insert(Data(source.key)).inserted else {
+                    throw LauncherFailure(L("The downloaded part does not fit a CASC archive or contains duplicate keys."))
+                }
+                let attributes = try files.attributesOfItem(atPath: source.file.path)
+                guard attributes[.type] as? FileAttributeType == .typeRegular,
+                      let size = attributes[.size] as? NSNumber,
+                      source.offset <= size.uint64Value,
+                      source.length <= size.uint64Value - source.offset else {
+                    throw LauncherFailure(L("A downloaded CASC object is incomplete."))
+                }
+                total += source.length + spanHeaderSize
             }
-            let attributes = try files.attributesOfItem(atPath: source.file.path)
-            guard attributes[.type] as? FileAttributeType == .typeRegular,
-                  let size = attributes[.size] as? NSNumber,
-                  source.offset <= size.uint64Value,
-                  source.length <= size.uint64Value - source.offset else {
-                throw LauncherFailure(L("A downloaded CASC object is incomplete."))
-            }
-            total += source.length + spanHeaderSize
         }
         let temp = directory.appendingPathComponent(".full-archive-\(UUID().uuidString)")
         let tempReceipt = directory.appendingPathComponent(".full-receipt-\(UUID().uuidString)")
@@ -291,53 +307,67 @@ enum CASCStorage {
         var records = Data()
         records.reserveCapacity(sources.count * 28)
         var localOffset: UInt64 = 0
-        for source in sources {
-            try cancellation.check()
-            let globalOffset = UInt64(number) * segmentSize + localOffset
-            let storedLength = UInt32(source.length + spanHeaderSize)
-            let span = Data(spanHeader(key: source.key, storedLength: storedLength, offset: globalOffset))
-            try output.write(contentsOf: span)
-            archiveHasher.update(data: span)
-            let input = try FileHandle(forReadingFrom: source.file)
-            do {
-                try input.seek(toOffset: source.offset)
-                guard let prefix = try input.read(upToCount: 8), prefix.count == 8,
-                      prefix.prefix(4) == Data("BLTE".utf8) else {
-                    throw LauncherFailure(L("A full-download CASC object does not contain a BLTE header."))
-                }
-                let headerLength = prefix[4..<8].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-                guard headerLength == 0 || (headerLength >= 12 && headerLength <= source.length) else {
-                    throw LauncherFailure(L("A full-download CASC object has an invalid BLTE header."))
-                }
-                let hashLength = headerLength == 0 ? source.length : headerLength
-                var hasher = Insecure.MD5()
-                hasher.update(data: prefix)
-                try output.write(contentsOf: prefix)
-                archiveHasher.update(data: prefix)
-                var copied: UInt64 = 8
-                while copied < source.length {
-                    try cancellation.check()
-                    let requested = Int(min(source.length - copied, 4 * 1024 * 1024))
-                    guard let block = try input.read(upToCount: requested), block.count == requested else {
-                        throw LauncherFailure(L("A downloaded CASC object changed while storage was being created."))
+        var lastProgress = Date.distantPast
+        progress?(0, sources.count, 0)
+        for (index, source) in sources.enumerated() {
+            try autoreleasepool {
+                try cancellation.check()
+                let globalOffset = UInt64(number) * segmentSize + localOffset
+                let storedLength = UInt32(source.length + spanHeaderSize)
+                let span = Data(spanHeader(key: source.key, storedLength: storedLength, offset: globalOffset))
+                try output.write(contentsOf: span)
+                archiveHasher.update(data: span)
+                let input = try FileHandle(forReadingFrom: source.file)
+                do {
+                    try input.seek(toOffset: source.offset)
+                    guard let prefix = try input.read(upToCount: 8), prefix.count == 8,
+                          prefix.prefix(4) == Data("BLTE".utf8) else {
+                        throw LauncherFailure(L("A full-download CASC object does not contain a BLTE header."))
                     }
-                    if copied < hashLength { hasher.update(data: block.prefix(Int(min(UInt64(block.count), hashLength - copied)))) }
-                    try output.write(contentsOf: block)
-                    archiveHasher.update(data: block)
-                    copied += UInt64(block.count)
+                    let headerLength = prefix[4..<8].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                    guard headerLength == 0 || (headerLength >= 12 && headerLength <= source.length) else {
+                        throw LauncherFailure(L("A full-download CASC object has an invalid BLTE header."))
+                    }
+                    let hashLength = headerLength == 0 ? source.length : headerLength
+                    var hasher = Insecure.MD5()
+                    hasher.update(data: prefix)
+                    try output.write(contentsOf: prefix)
+                    archiveHasher.update(data: prefix)
+                    var copied: UInt64 = 8
+                    while copied < source.length {
+                        try autoreleasepool {
+                            try cancellation.check()
+                            let requested = Int(min(source.length - copied, 4 * 1024 * 1024))
+                            guard let block = try input.read(upToCount: requested), block.count == requested else {
+                                throw LauncherFailure(L("A downloaded CASC object changed while storage was being created."))
+                            }
+                            if copied < hashLength { hasher.update(data: block.prefix(Int(min(UInt64(block.count), hashLength - copied)))) }
+                            try output.write(contentsOf: block)
+                            archiveHasher.update(data: block)
+                            copied += UInt64(block.count)
+                            if Date().timeIntervalSince(lastProgress) >= 1 {
+                                progress?(index, sources.count, localOffset + spanHeaderSize + copied)
+                                lastProgress = Date()
+                            }
+                        }
+                    }
+                    guard Data(hasher.finalize()) == Data(source.key) else {
+                        throw LauncherFailure(L("The encoded key of a full-download CASC object does not match its BLTE header."))
+                    }
+                    try input.close()
+                } catch {
+                    try? input.close()
+                    throw error
                 }
-                guard Data(hasher.finalize()) == Data(source.key) else {
-                    throw LauncherFailure(L("The encoded key of a full-download CASC object does not match its BLTE header."))
+                records.append(contentsOf: source.key)
+                records.append(contentsOf: (0..<8).map { UInt8(truncatingIfNeeded: globalOffset >> ($0 * 8)) })
+                records.append(contentsOf: littleEndian(storedLength))
+                localOffset += UInt64(storedLength)
+                if index == sources.count - 1 || Date().timeIntervalSince(lastProgress) >= 1 {
+                    progress?(index + 1, sources.count, localOffset)
+                    lastProgress = Date()
                 }
-                try input.close()
-            } catch {
-                try? input.close()
-                throw error
             }
-            records.append(contentsOf: source.key)
-            records.append(contentsOf: (0..<8).map { UInt8(truncatingIfNeeded: globalOffset >> ($0 * 8)) })
-            records.append(contentsOf: littleEndian(storedLength))
-            localOffset += UInt64(storedLength)
         }
         try cancellation.check()
         try output.synchronize()
@@ -355,7 +385,9 @@ enum CASCStorage {
         try files.moveItem(at: tempReceipt, to: receiptURL)
     }
 
-    private static func readReceipt(in directory: URL, number: Int) throws -> [Entry] {
+    private static func readReceipt(in directory: URL, number: Int,
+                                    cancellation: InstallCancellation? = nil,
+                                    progress: ((UInt64, UInt64) -> Void)? = nil) throws -> [Entry] {
         guard (0..<1024).contains(number) else { throw LauncherFailure(L("Invalid full-download CASC archive.")) }
         let files = FileManager.default
         let receiptURL = directory.appendingPathComponent(String(format: ".firestorm-archive-%03d.entries", number))
@@ -381,7 +413,23 @@ enum CASCStorage {
         let handle = try FileHandle(forReadingFrom: archiveURL)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty { hasher.update(data: chunk) }
+        var checked: UInt64 = 0
+        var lastProgress = Date.distantPast
+        progress?(0, size)
+        while true {
+            let read = try autoreleasepool { () throws -> Int in
+                try cancellation?.check()
+                guard let chunk = try handle.read(upToCount: 4 * 1024 * 1024), !chunk.isEmpty else { return 0 }
+                hasher.update(data: chunk)
+                return chunk.count
+            }
+            if read == 0 { break }
+            checked += UInt64(read)
+            if checked == size || Date().timeIntervalSince(lastProgress) >= 1 {
+                progress?(checked, size)
+                lastProgress = Date()
+            }
+        }
         guard Data(hasher.finalize()) == bytes[40..<72] else {
             throw LauncherFailure(L("A completed full-download CASC archive failed its checksum."))
         }
@@ -390,6 +438,7 @@ enum CASCStorage {
         var previousEnd: UInt64 = 0
         let archiveBase = UInt64(number) * segmentSize
         for cursor in stride(from: 72, to: bytes.count, by: 28) {
+            if (cursor - 72) % (28 * 4096) == 0 { try cancellation?.check() }
             let offset = u64(cursor + 16)
             let length = (0..<4).reduce(UInt32(0)) { $0 | UInt32(bytes[cursor + 24 + $1]) << ($1 * 8) }
             guard offset >= archiveBase, offset - archiveBase == previousEnd,
@@ -405,32 +454,40 @@ enum CASCStorage {
 
     /// All archive transactions must have completed before mapping tables are
     /// published. An exact repeated EKey uses the later part (the patch).
-    static func finalizeArchives(in directory: URL, numbers: [Int], cancellation: InstallCancellation) throws {
+    static func finalizeArchives(in directory: URL, numbers: [Int], cancellation: InstallCancellation,
+                                 progress: ((Int, Int) -> Void)? = nil) throws {
         guard Set(numbers).count == numbers.count, !numbers.isEmpty else {
             throw LauncherFailure(L("Invalid full-download CASC archive list."))
         }
         try snapshotExisting(in: directory, cancellation: cancellation)
         var entriesByPrefix = try readExistingSnapshot(in: directory)
-        for number in numbers {
-            try cancellation.check()
-            for (index, entry) in try readReceipt(in: directory, number: number).enumerated() {
-                if index % 4096 == 0 { try cancellation.check() }
-                let prefix = Data(entry.key.prefix(9))
-                if let previous = entriesByPrefix[prefix], previous.key.count == 16, previous.key != entry.key {
-                    throw LauncherFailure(L("The full download contains colliding CASC object keys."))
+        for (archiveIndex, number) in numbers.enumerated() {
+            try autoreleasepool {
+                try cancellation.check()
+                progress?(archiveIndex, numbers.count + 16)
+                for (index, entry) in try readReceipt(in: directory, number: number, cancellation: cancellation).enumerated() {
+                    if index % 4096 == 0 { try cancellation.check() }
+                    let prefix = Data(entry.key.prefix(9))
+                    if let previous = entriesByPrefix[prefix], previous.key.count == 16, previous.key != entry.key {
+                        throw LauncherFailure(L("The full download contains colliding CASC object keys."))
+                    }
+                    entriesByPrefix[prefix] = entry
                 }
-                entriesByPrefix[prefix] = entry
             }
         }
         var buckets = [[Entry]](repeating: [], count: 16)
         for entry in entriesByPrefix.values { buckets[entry.bucket].append(entry) }
         entriesByPrefix.removeAll(keepingCapacity: false)
         for bucket in 0..<16 {
-            try cancellation.check()
-            buckets[bucket].sort { $0.key.prefix(9).lexicographicallyPrecedes($1.key.prefix(9)) }
-            let name = String(format: "%02x00000001.idx", bucket)
-            try Data(indexFile(bucket: UInt8(bucket), entries: buckets[bucket])).write(to: directory.appendingPathComponent(name), options: .atomic)
+            try autoreleasepool {
+                try cancellation.check()
+                progress?(numbers.count + bucket, numbers.count + 16)
+                buckets[bucket].sort { $0.key.prefix(9).lexicographicallyPrecedes($1.key.prefix(9)) }
+                let name = String(format: "%02x00000001.idx", bucket)
+                try Data(indexFile(bucket: UInt8(bucket), entries: buckets[bucket])).write(to: directory.appendingPathComponent(name), options: .atomic)
+            }
         }
+        progress?(numbers.count + 16, numbers.count + 16)
         try indexFormatVersion.write(to: directory.appendingPathComponent(indexFormatMarker), options: .atomic)
         // Old higher-version mappings must not shadow the newly merged tables.
         let expectedNames = Set((0..<16).map { String(format: "%02x00000001.idx", $0) })
@@ -506,12 +563,14 @@ enum CASCStorage {
             do {
                 var remaining = source.length
                 while remaining > 0 {
-                    let requested = Int(min(remaining, 4 * 1024 * 1024))
-                    guard let block = try input.read(upToCount: requested), !block.isEmpty else {
-                        throw LauncherFailure(L("A downloaded CASC object changed while storage was being created."))
+                    try autoreleasepool {
+                        let requested = Int(min(remaining, 4 * 1024 * 1024))
+                        guard let block = try input.read(upToCount: requested), !block.isEmpty else {
+                            throw LauncherFailure(L("A downloaded CASC object changed while storage was being created."))
+                        }
+                        try archive.write(contentsOf: block)
+                        remaining -= UInt64(block.count)
                     }
-                    try archive.write(contentsOf: block)
-                    remaining -= UInt64(block.count)
                 }
                 if let trailing = try input.read(upToCount: 1), !trailing.isEmpty {
                     throw LauncherFailure(L("A downloaded CASC object changed while storage was being created."))
@@ -756,11 +815,13 @@ enum CASCStorage {
         hasher.update(data: prefix)
         var remaining = (headerLength == 0 ? length : UInt64(headerLength)) - 8
         while remaining > 0 {
-            guard let block = try handle.read(upToCount: Int(min(remaining, 4 * 1024 * 1024))), !block.isEmpty else {
-                throw LauncherFailure(L("A starter CASC object is incomplete."))
+            try autoreleasepool {
+                guard let block = try handle.read(upToCount: Int(min(remaining, 4 * 1024 * 1024))), !block.isEmpty else {
+                    throw LauncherFailure(L("A starter CASC object is incomplete."))
+                }
+                hasher.update(data: block)
+                remaining -= UInt64(block.count)
             }
-            hasher.update(data: block)
-            remaining -= UInt64(block.count)
         }
         guard Array(hasher.finalize()) == key else {
             throw LauncherFailure(L("The encoded key of a starter CASC object does not match its BLTE header."))

@@ -2,6 +2,10 @@ import Foundation
 
 enum InterfaceTranslations {
     static let russian: [String: String] = [
+        "The previous full download ended unexpectedly. Resuming saved data; diagnostic logging is active.": "Предыдущая полная загрузка завершилась неожиданно. Продолжаем со скачанными данными; диагностический журнал включён.",
+        "Could not create the full download diagnostic log.": "Не удалось создать диагностический журнал полной загрузки.",
+        "Last full data download:": "Последняя полная загрузка данных:",
+        "Downloaded parts are saved. Use Logs or Copy diagnostics for details, then resume with the same game language.": "Скачанные части сохранены. Откройте «Логи» или нажмите «Копировать диагностику», затем продолжите загрузку с прежним языком игры.",
         "Download full game data": "Скачать все данные игры",
         "Resume full data download": "Продолжить загрузку данных",
         "Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.": "Загрузка около 130 ГБ с Firestorm для выбранного языка. Требуются APFS и ещё около 132 ГБ свободного места. Небольшие файлы для macOS могут подгружаться во время игры. Сначала закройте World of Warcraft. Прерванную загрузку можно продолжить.",

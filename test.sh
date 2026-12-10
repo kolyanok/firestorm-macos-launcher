@@ -12,13 +12,13 @@ xcrun swiftc -parse-as-library -swift-version 5 -target "$architecture-apple-mac
   -module-cache-path "${TMPDIR:-/tmp}/firestorm-launcher-test-cache" \
   "$project/Sources/Localization.swift" "$project/Sources/InterfaceTranslations.swift" "$project/Sources/CoreTranslations.swift" \
   "$project/Sources/CleanInstaller.swift" "$project/Sources/HTTPDownload.swift" \
-  "$project/Sources/CPatchArchive.swift" "$project/Sources/FullClientDownloader.swift" \
+  "$project/Sources/FullDownloadTrace.swift" "$project/Sources/CPatchArchive.swift" "$project/Sources/FullClientDownloader.swift" \
   "$project/Sources/LauncherCore.swift" "$project/Sources/CASCStorage.swift" "$project/Sources/FirestormAPI.swift" \
   "$project/Sources/FirestormNews.swift" "$project/Sources/FirestormRealm.swift" "$project/Sources/FirestormFixes.swift" \
   "$project/Sources/FirestormAddons.swift" "$project/Sources/FirestormAddonInstaller.swift" \
   "$project/Sources/FirestormInstalledAddons.swift" "$project/Sources/FirestormAddonRemoval.swift" \
   "$project/Sources/LauncherUpdates.swift" "$project/Sources/LauncherUpdateInstaller.swift" "$project/Sources/LauncherDiagnostics.swift" \
-  "$project/Tests/CASCFullTests.swift" "$project/Tests/CPatchTests.swift" "$project/Tests/FullDownloadTests.swift" \
+  "$project/Tests/CASCFullTests.swift" "$project/Tests/CPatchTests.swift" "$project/Tests/FullDownloadTests.swift" "$project/Tests/FullDownloadTraceTests.swift" \
   "$project/Tests/HTTPDownloadTests.swift" "$project/Tests/CoreTests.swift" "$project/Tests/NewsTests.swift" "$project/Tests/RealmFixesTests.swift" \
   "$project/Tests/WowheadLinksTests.swift" "$project/Tests/LauncherUpdateTests.swift" \
   "$project/Tests/FirestormAddonCatalogTests.swift" "$project/Tests/FirestormAddonInstallerTests.swift" \

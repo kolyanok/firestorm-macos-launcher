@@ -51,7 +51,7 @@ cp "$project/THIRD_PARTY_NOTICES.md" "$release/THIRD_PARTY_NOTICES.md"
 source="$release/Source"
 mkdir -p "$source/Sources" "$source/Tests" "$source/Resources"
 cp "$project"/Sources/*.swift "$source/Sources/"
-cp "$project"/Tests/*.swift "$source/Tests/"
+cp "$project"/Tests/*.swift "$project"/Tests/*.sh "$source/Tests/"
 cp "$project/test.sh" "$project/build.sh" "$project/Info.plist" \
   "$project/make_icon.swift" "$project/README.md" "$project/LICENSE" "$project/THIRD_PARTY_NOTICES.md" "$source/"
 cp "$payload/client-manifest.json" "$source/Resources/"

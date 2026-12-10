@@ -251,7 +251,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         language.selectItem(at:localeIDs.firstIndex(of:savedLocale) ?? 0)
         language.target = self; language.action = #selector(localeChanged)
         let actions = row([button(L("Repair client"),#selector(repair)),button(L("Create separate copy…"),#selector(clone)),button(L("Restore backup"),#selector(restore))])
-        let prefs = row([label(L("Game language"),size:12,color:muted),language,button(L("Logs"),#selector(openLogs)),button(L("Reset cache"),#selector(clearCache))],spacing:12)
+        let logsButton = button(L("Logs"), #selector(openLogs))
+        mutationButtons.removeAll { $0 === logsButton }
+        let prefs = row([label(L("Game language"),size:12,color:muted),language,logsButton,button(L("Reset cache"),#selector(clearCache))],spacing:12)
         let diagnosticsButton = button(L("Copy diagnostics"), #selector(copyDiagnostics))
         mutationButtons.removeAll { $0 === diagnosticsButton }
         status.font = .systemFont(ofSize:13,weight:.medium); status.isSelectable = true; status.maximumNumberOfLines = 3
@@ -612,10 +614,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     if token.isCancelled {
                         self.log(L("Full data download paused. Downloaded parts are saved."))
                     } else {
-                        self.diagnostics.record(.install, error: error)
+                        self.diagnostics.record(.fullDownload, error: error)
                         self.log(error.localizedDescription, error: true)
                     }
-                    self.detail.stringValue = L("Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.")
+                    self.detail.stringValue = token.isCancelled
+                        ? L("Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.")
+                        : L("Downloaded parts are saved. Use Logs or Copy diagnostics for details, then resume with the same game language.")
                 }
                 self.updateButtons()
             }
@@ -727,8 +731,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc private func copyDiagnostics() {
-        let report = diagnostics.report(launcherVersion: launcherVersion, gameVersion: selected?.version,
+        var report = diagnostics.report(launcherVersion: launcherVersion, gameVersion: selected?.version,
                                         realmStatus: realmStatus.diagnosticsStatus, loginStatus: loginDiagnosticsStatus)
+        if let selected, let summary = FullDownloadTrace.summary(in: selected) {
+            report += "\n\n" + L("Last full data download:") + "\n" + summary
+        }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if pasteboard.setString(report, forType: .string) {
@@ -840,7 +847,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         guard let selected else { return }
         try? FileManager.default.createDirectory(at:selected.logs,withIntermediateDirectories:true)
-        NSWorkspace.shared.open(selected.logs)
+        let fullDownloadLog = selected.logs.appendingPathComponent("full-download.log")
+        if FileManager.default.fileExists(atPath: fullDownloadLog.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([fullDownloadLog])
+        } else {
+            NSWorkspace.shared.open(selected.logs)
+        }
     }
     @objc private func clearCache() {
         guard let selected,!LauncherCore.gameIsRunning() else { log(L("Close World of Warcraft first."),error:true); return }
