@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Only temporary directories and injected hdiutil responses are used here.
 /// These checks never attach a real image or modify an external device.
@@ -69,6 +70,375 @@ enum APFSGameVolumeTests {
         try expect(created.commands.dropFirst(beforeRemount).filter { $0.first == "attach" }.count == 1 &&
                    created.commands.filter { $0.first == "create" }.count == 1,
                    "Remount attaches the existing image without creating or replacing it")
+
+        created.mounted = false
+        let beforeMountVolume = created.commands.count
+        let recoveredMount = try created.helper.remount(record,
+            cancellation: InstallCancellation(), progress: { _ in })
+        let recoveryCommands = Array(created.commands.dropFirst(beforeMountVolume))
+        try expect(recoveredMount.destination == prepared.destination && recoveredMount.record?.volumeUUID == record.volumeUUID,
+                   "An attached but unmounted image recovers its actual mounted game folder and saved volume identity")
+        try expect(recoveryCommands.contains(["mountvol", Fixture.leaf, "-plist", "-timeout", "30"]),
+                   "Recovery mounts only the exact APFS leaf belonging to the owned image")
+        try expect(!recoveryCommands.contains(where: { ["attach", "create", "detach"].contains($0.first ?? "") }),
+                   "An already attached image is not reattached, recreated, or detached")
+
+        func preparedFixture(_ name: String) throws -> (Fixture, APFSGameVolume.Record) {
+            let item = try fixture(name)
+            let prepared = try item.helper.prepareInstallation(at: item.destination,
+                cancellation: InstallCancellation(), progress: { _ in })
+            guard let record = prepared.record else { throw LauncherFailure("Managed fixture record is missing") }
+            return (item, record)
+        }
+        let (failedMount, failedMountRecord) = try preparedFixture("failed-volume-mount")
+        failedMount.mounted = false
+        failedMount.mountStatus = 112
+        failedMount.mountAfterAttempt = false
+        failedMount.mountError = "Injected Disk Arbitration mount failure"
+        failedMount.gameRunning = true
+        let previousOwnership = try JSONDecoder().decode(APFSGameVolume.Record.self,
+            from: Data(contentsOf: APFSGameVolume.ownershipURL(for: failedMountRecord.imageURL)))
+        let failureStart = failedMount.commands.count
+        let mountError = try rejection("an attached APFS leaf cannot be mounted") {
+            _ = try failedMount.helper.remount(failedMountRecord,
+                cancellation: InstallCancellation(), progress: { _ in })
+        }
+        let commandFailure = mountError as? APFSGameVolume.CommandFailure
+        try expect(commandFailure?.stage == "mountvol" && commandFailure?.code == 112 &&
+                   commandFailure?.detail.contains("Injected Disk Arbitration mount failure") == true,
+                   "Mount failures preserve their operation, exit code, and diagnostic detail")
+        let remainingOwnership = try JSONDecoder().decode(APFSGameVolume.Record.self,
+            from: Data(contentsOf: APFSGameVolume.ownershipURL(for: failedMountRecord.imageURL)))
+        try expect(remainingOwnership == previousOwnership && files.fileExists(atPath: failedMountRecord.imageURL.path),
+                   "A failed volume mount preserves the existing image and ownership record")
+        try expect(!failedMount.commands.dropFirst(failureStart).contains(where: {
+            ["attach", "create", "detach", "repair", "erase"].contains($0.first ?? "")
+        }), "A failed volume mount has no destructive or image replacement fallback")
+
+        let (racedMount, racedRecord) = try preparedFixture("mount-completion-race")
+        racedMount.mounted = false
+        racedMount.mountStatus = 1
+        racedMount.mountAfterAttempt = true
+        racedMount.mountError = "Injected stale mount status"
+        let raceStart = racedMount.commands.count
+        let raced = try racedMount.helper.remount(racedRecord,
+            cancellation: InstallCancellation(), progress: { _ in })
+        try expect(raced.destination.standardizedFileURL.path ==
+                   racedMount.mount.appendingPathComponent(racedRecord.relativeGameFolder, isDirectory: true).standardizedFileURL.path,
+                   "Observed mounted state wins when mountvol reports a stale failure")
+        try expect(racedMount.commands.dropFirst(raceStart).filter { $0.first == "info" }.count >= 2,
+                   "Recovery re-reads the exact image state after a mount attempt")
+
+        func staleFixture(_ name: String) throws -> (Fixture, APFSGameVolume.Record) {
+            let (item, record) = try preparedFixture(name)
+            item.mounted = false
+            item.mountStatus = 112
+            item.mountAfterAttempt = false
+            item.mountError = "Injected EIO: unable to read APFS container superblock"
+            item.infoCalls = 0
+            return (item, record)
+        }
+        func preserved(_ item: Fixture, _ record: APFSGameVolume.Record) throws -> Bool {
+            let saved = try JSONDecoder().decode(APFSGameVolume.Record.self,
+                from: Data(contentsOf: APFSGameVolume.ownershipURL(for: record.imageURL)))
+            return FileManager.default.fileExists(atPath: record.imageURL.path) && saved == record
+        }
+
+        let (stale, staleRecord) = try staleFixture("reconnect-stale-attachment")
+        let staleStart = stale.commands.count
+        let reconnected = try stale.helper.remount(staleRecord,
+            cancellation: InstallCancellation(), progress: { _ in })
+        let reconnectCommands = Array(stale.commands.dropFirst(staleStart))
+        try expect(reconnected.record?.volumeUUID == staleRecord.volumeUUID &&
+                   reconnected.destination.path == stale.mount.appendingPathComponent(staleRecord.relativeGameFolder).path,
+                   "A stale owned attachment reconnects to the same UUID and mounted game folder")
+        try expect(reconnectCommands.filter { $0.first == "detach" } == [["detach", "/dev/disk901"]],
+                   "Recovery detaches only the exact image's whole GPT device without force")
+        try expect(reconnectCommands.filter { $0.first == "attach" } ==
+                   [["attach", "-plist", "-nobrowse", "-noautofsck", "-owners", "on", staleRecord.imagePath]],
+                   "Recovery reattaches the same image with automatic filesystem checking disabled")
+        let detachIndex = reconnectCommands.firstIndex { $0.first == "detach" }!
+        let attachIndex = reconnectCommands.firstIndex { $0.first == "attach" }!
+        try expect(reconnectCommands[..<detachIndex].filter { $0.first == "info" }.count >= 3 &&
+                   reconnectCommands[(detachIndex + 1)..<attachIndex].contains(["info", "-plist"]),
+                   "Recovery refreshes ownership state before detach and confirms absence before reattach")
+        let stalePreserved = try preserved(stale, reconnected.record!)
+        try expect(!reconnectCommands.contains(where: { ["create", "repair", "erase", "resize", "compact"].contains($0.first ?? "") }) && stalePreserved,
+                   "Reconnect preserves the existing image and never formats, repairs, or recreates it")
+
+        for (name, metadata, atInfo) in [
+            ("existing-shadow-path", ["shadow-path": "/tmp/existing-recovery.shadow"] as [String: Any], 1),
+            ("shadow-paths-after-mount", ["shadow-paths": ["/tmp/existing-recovery.shadow"]] as [String: Any], 2),
+            ("shadow-added-before-detach", ["shadow-path": "/tmp/existing-recovery.shadow"] as [String: Any], 3)
+        ] {
+            let (item, savedRecord) = try staleFixture(name)
+            item.beforeInfo = { [unowned item] count in if count == atInfo { item.shadowMetadata = metadata } }
+            let first = item.commands.count
+            _ = try rejection("automatic reconnect cannot discard an existing shadow overlay") {
+                _ = try item.helper.remount(savedRecord, cancellation: InstallCancellation(), progress: { _ in })
+            }
+            try expect(!item.commands.dropFirst(first).contains(where: { ["detach", "attach", "create"].contains($0.first ?? "") }),
+                       "Shadow metadata in any pre-detach state prevents automatic image reconnect")
+            try expect(try preserved(item, savedRecord), "A shadow-backed connection preserves its image and ownership")
+        }
+
+        let (lockedMount, lockedRecord) = try preparedFixture("whole-mount-serialized")
+        do {
+            let lockURL = lockedRecord.imageURL.appendingPathExtension("firestorm.lock")
+            let descriptor = Darwin.open(lockURL.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard descriptor >= 0 else { throw LauncherFailure("Could not create the temporary operation lock") }
+            defer { _ = flock(descriptor, LOCK_UN); Darwin.close(descriptor) }
+            guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { throw LauncherFailure("Could not hold the temporary operation lock") }
+            let first = lockedMount.commands.count
+            let started = Date()
+            _ = try rejection("a second normal mount cannot race an existing image operation") {
+                _ = try lockedMount.helper.remount(lockedRecord, cancellation: InstallCancellation(), progress: { _ in })
+            }
+            try expect(Date().timeIntervalSince(started) < 2,
+                       "A held image-operation lock fails promptly instead of blocking")
+            try expect(lockedMount.commands.count == first,
+                       "The whole mount operation is serialized before any hdiutil command")
+            try expect(try preserved(lockedMount, lockedRecord), "Lock contention preserves the existing image and record")
+        }
+        let afterUnlock = try lockedMount.helper.remount(lockedRecord,
+            cancellation: InstallCancellation(), progress: { _ in })
+        try expect(afterUnlock.record?.volumeUUID == lockedRecord.volumeUUID,
+                   "A normal mount succeeds after the other image operation releases its lock")
+
+        let (cachedMount, cachedRecord) = try staleFixture("cached-mount-with-missing-status")
+        cachedMount.inspectionReportsMounted = true
+        let cachedStart = cachedMount.commands.count
+        let cached = try cachedMount.helper.remount(cachedRecord,
+            cancellation: InstallCancellation(), progress: { _ in })
+        try expect(cached.record?.volumeUUID == cachedRecord.volumeUUID &&
+                   !cachedMount.commands.dropFirst(cachedStart).contains(where: { ["detach", "attach"].contains($0.first ?? "") }),
+                   "A valid cached UUID and marker prevent reconnect when status omits the mounted volume")
+
+        for (name, writeable) in [("readonly-attachment", Optional(false)), ("unknown-writeability", nil)] {
+            let (item, savedRecord) = try staleFixture(name)
+            item.attachmentWriteable = writeable
+            let first = item.commands.count
+            _ = try rejection("a non-writable or unclassified attachment cannot reconnect automatically") {
+                _ = try item.helper.remount(savedRecord, cancellation: InstallCancellation(), progress: { _ in })
+            }
+            try expect(!item.commands.dropFirst(first).contains(where: { ["detach", "attach", "create"].contains($0.first ?? "") }),
+                       "Automatic reconnect requires an explicitly writable attachment")
+            try expect(try preserved(item, savedRecord), "Rejected reconnect preserves its image and ownership")
+        }
+
+        for (name, uuid, completed) in [("unknown-reconnect-uuid", Optional<String>.none, true),
+                                        ("invalid-reconnect-uuid", Optional("not-a-uuid"), true),
+                                        ("incomplete-reconnect-record", Optional("22222222-2222-2222-2222-222222222222"), false)] {
+            let (item, savedRecord) = try staleFixture(name)
+            var incomplete = savedRecord
+            incomplete.volumeUUID = uuid
+            incomplete.creationComplete = completed
+            try JSONEncoder().encode(incomplete).write(to: APFSGameVolume.ownershipURL(for: incomplete.imageURL))
+            let first = item.commands.count
+            _ = try rejection("a known completed UUID is required for automatic reconnect") {
+                _ = try item.helper.remount(incomplete, cancellation: InstallCancellation(), progress: { _ in })
+            }
+            try expect(!item.commands.dropFirst(first).contains(where: { ["detach", "attach", "create"].contains($0.first ?? "") }),
+                       "Unproven ownership never authorizes a device detach")
+            try expect(try preserved(item, incomplete), "Unproven ownership metadata remains unchanged")
+        }
+
+        let invalidWholeDevices: [(String, [[String: Any]])] = [
+            ("missing-whole-device", [["dev-entry": Fixture.leaf, "content-hint": Fixture.apfsLeafHint]]),
+            ("malformed-whole-device", [["dev-entry": "/dev/disk901; unexpected", "content-hint": "GUID_partition_scheme"],
+                                       ["dev-entry": Fixture.leaf, "content-hint": Fixture.apfsLeafHint]]),
+            ("partition-is-not-whole", [["dev-entry": "/dev/disk901s2", "content-hint": "GUID_partition_scheme"],
+                                      ["dev-entry": Fixture.leaf, "content-hint": Fixture.apfsLeafHint]]),
+            ("multiple-whole-devices", [["dev-entry": "/dev/disk901", "content-hint": "GUID_partition_scheme"],
+                                       ["dev-entry": "/dev/disk903", "content-hint": "GUID_partition_scheme"],
+                                       ["dev-entry": Fixture.leaf, "content-hint": Fixture.apfsLeafHint]])
+        ]
+        for (name, entities) in invalidWholeDevices {
+            let (item, savedRecord) = try staleFixture(name)
+            item.unmountedEntities = entities
+            let first = item.commands.count
+            _ = try rejection("only one safe whole GPT device may be detached") {
+                _ = try item.helper.remount(savedRecord, cancellation: InstallCancellation(), progress: { _ in })
+            }
+            try expect(!item.commands.dropFirst(first).contains(where: { ["detach", "attach", "create"].contains($0.first ?? "") }),
+                       "Malformed, missing, or ambiguous whole-image devices are never detached")
+        }
+
+        let (mountedEntity, mountedEntityRecord) = try staleFixture("some-entity-already-mounted")
+        mountedEntity.unmountedEntities = [["dev-entry": "/dev/disk901", "content-hint": "GUID_partition_scheme"],
+            ["dev-entry": Fixture.leaf, "content-hint": Fixture.apfsLeafHint],
+            ["dev-entry": "/dev/disk901s1", "mount-point": mountedEntity.backing.path]]
+        let mountedEntityStart = mountedEntity.commands.count
+        _ = try rejection("another entity of the attachment is mounted") {
+            _ = try mountedEntity.helper.remount(mountedEntityRecord, cancellation: InstallCancellation(), progress: { _ in })
+        }
+        try expect(!mountedEntity.commands.dropFirst(mountedEntityStart).contains(where: { ["detach", "attach"].contains($0.first ?? "") }),
+                   "An attachment with any mounted filesystem is never detached")
+
+        let (changedState, changedStateRecord) = try staleFixture("reconnect-state-changed")
+        changedState.beforeInfo = { [unowned changedState] count in
+            if count == 3 {
+                changedState.unmountedEntities = [["dev-entry": "/dev/disk911", "content-hint": "GUID_partition_scheme"],
+                    ["dev-entry": "/dev/disk912s1", "content-hint": Fixture.apfsLeafHint]]
+            }
+        }
+        let changedStateStart = changedState.commands.count
+        _ = try rejection("the attachment changed between the mount failure and detach") {
+            _ = try changedState.helper.remount(changedStateRecord, cancellation: InstallCancellation(), progress: { _ in })
+        }
+        try expect(!changedState.commands.dropFirst(changedStateStart).contains(where: { ["detach", "attach"].contains($0.first ?? "") }),
+                   "A changed device binding is rejected by the last pre-detach refresh")
+
+        let (becameMounted, becameMountedRecord) = try staleFixture("mounted-before-reconnect")
+        becameMounted.beforeInfo = { [unowned becameMounted] count in if count == 3 { becameMounted.mounted = true } }
+        let becameMountedStart = becameMounted.commands.count
+        let lateMounted = try becameMounted.helper.remount(becameMountedRecord,
+            cancellation: InstallCancellation(), progress: { _ in })
+        try expect(lateMounted.record?.volumeUUID == becameMountedRecord.volumeUUID &&
+                   !becameMounted.commands.dropFirst(becameMountedStart).contains(where: { ["detach", "attach"].contains($0.first ?? "") }),
+                   "A concurrent successful mount is reused without detaching it")
+
+        let (lateGame, lateGameRecord) = try staleFixture("game-started-before-reconnect")
+        lateGame.beforeInfo = { [unowned lateGame] count in if count == 3 { lateGame.gameRunning = true } }
+        let lateGameStart = lateGame.commands.count
+        _ = try rejection("the game starts while reconnect is being prepared") {
+            _ = try lateGame.helper.remount(lateGameRecord, cancellation: InstallCancellation(), progress: { _ in })
+        }
+        try expect(!lateGame.commands.dropFirst(lateGameStart).contains(where: { ["detach", "attach"].contains($0.first ?? "") }),
+                   "The game-running guard is checked again immediately before detach")
+
+        let (detachFailure, detachRecord) = try staleFixture("reconnect-detach-failure")
+        detachFailure.detachStatus = 16
+        detachFailure.detachError = "Injected EIO while detaching image device"
+        let detachFailureStart = detachFailure.commands.count
+        let detachError = try rejection("a failed detach cannot be followed by attach") {
+            _ = try detachFailure.helper.remount(detachRecord, cancellation: InstallCancellation(), progress: { _ in })
+        }
+        let typedDetachError = detachError as? APFSGameVolume.CommandFailure
+        try expect(typedDetachError?.stage == "detach" && typedDetachError?.code == 16 &&
+                   typedDetachError?.detail.contains("Injected EIO") == true,
+                   "Detach diagnostics retain the exact stage, exit code, and I/O detail")
+        let detachPreserved = try preserved(detachFailure, detachRecord)
+        try expect(!detachFailure.commands.dropFirst(detachFailureStart).contains(where: { ["attach", "create", "repair"].contains($0.first ?? "") }) && detachPreserved,
+                   "Detach failure preserves the attached image and never starts a replacement attachment")
+
+        let (cancelReconnect, cancelReconnectRecord) = try staleFixture("cancel-after-detach")
+        let reconnectToken = InstallCancellation()
+        cancelReconnect.afterDetach = { reconnectToken.cancel() }
+        let cancelReconnectStart = cancelReconnect.commands.count
+        _ = try rejection("cancellation after detach is a safe resumable boundary") {
+            _ = try cancelReconnect.helper.remount(cancelReconnectRecord, cancellation: reconnectToken, progress: { _ in })
+        }
+        let cancelledPreserved = try preserved(cancelReconnect, cancelReconnectRecord)
+        try expect(!cancelReconnect.attached && cancelledPreserved &&
+                   !cancelReconnect.commands.dropFirst(cancelReconnectStart).contains(where: { ["attach", "create"].contains($0.first ?? "") }),
+                   "Cancellation after detach leaves the original image and reconnect record intact")
+        cancelReconnect.afterDetach = nil
+        let resumedReconnect = try cancelReconnect.helper.remount(cancelReconnectRecord,
+            cancellation: InstallCancellation(), progress: { _ in })
+        try expect(resumedReconnect.record?.volumeUUID == cancelReconnectRecord.volumeUUID,
+                   "A new operation can reattach the same image after a paused reconnect")
+
+        let (attachFailure, attachFailureRecord) = try staleFixture("reconnect-attach-failure")
+        attachFailure.attachStatus = 6
+        attachFailure.attachError = "Injected EIO while reading sparsebundle bands"
+        let attachFailureStart = attachFailure.commands.count
+        let attachError = try rejection("reconnecting the old image fails") {
+            _ = try attachFailure.helper.remount(attachFailureRecord, cancellation: InstallCancellation(), progress: { _ in })
+        }
+        let typedAttachError = attachError as? APFSGameVolume.CommandFailure
+        try expect(typedAttachError?.stage == "attach" && typedAttachError?.code == 6 &&
+                   typedAttachError?.detail.contains("Injected EIO") == true,
+                   "Reattach failures preserve their original I/O diagnostics")
+        let failedReconnectCommands = Array(attachFailure.commands.dropFirst(attachFailureStart))
+        let attachFailurePreserved = try preserved(attachFailure, attachFailureRecord)
+        try expect(failedReconnectCommands.filter { $0.first == "detach" }.count == 1 &&
+                   failedReconnectCommands.filter { $0.first == "attach" }.count == 1 &&
+                   !failedReconnectCommands.contains(where: { ["create", "repair", "erase"].contains($0.first ?? "") }) &&
+                   attachFailurePreserved,
+                   "Failed reconnect attempts only one cycle and never recreates or repairs the image")
+
+        let (stillBroken, stillBrokenRecord) = try staleFixture("reconnect-still-unmounted")
+        stillBroken.mountAfterAttach = false
+        let stillBrokenStart = stillBroken.commands.count
+        _ = try rejection("the filesystem remains unmounted after a fresh attachment") {
+            _ = try stillBroken.helper.remount(stillBrokenRecord, cancellation: InstallCancellation(), progress: { _ in })
+        }
+        let stillBrokenCommands = Array(stillBroken.commands.dropFirst(stillBrokenStart))
+        try expect(stillBrokenCommands.filter { $0.first == "detach" }.count == 1 &&
+                   stillBrokenCommands.filter { $0.first == "attach" }.count == 1,
+                   "Persistent mount failure cannot loop through repeated detach and attach cycles")
+        try expect(try preserved(stillBroken, stillBrokenRecord), "A persistent mount failure retains all image data and identity")
+
+        for changedIdentity in ["uuid", "marker"] {
+            let (item, savedRecord) = try staleFixture("reconnect-invalid-" + changedIdentity)
+            item.afterDetach = {
+                if changedIdentity == "uuid" { item.mountedUUID = "33333333-3333-3333-3333-333333333333" }
+                else {
+                    let markerURL = item.mount.appendingPathComponent(APFSGameVolume.markerName)
+                    if let data = try? Data(contentsOf: markerURL),
+                       var marker = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                        marker["identifier"] = UUID().uuidString
+                        try? JSONSerialization.data(withJSONObject: marker).write(to: markerURL)
+                    }
+                }
+            }
+            _ = try rejection("a freshly reattached volume still requires the old UUID and ownership marker") {
+                _ = try item.helper.remount(savedRecord, cancellation: InstallCancellation(), progress: { _ in })
+            }
+            try expect(try preserved(item, savedRecord), "A reattach identity mismatch never overwrites the saved record")
+        }
+
+        let (readOnlyMount, readOnlyRecord) = try preparedFixture("read-only-diagnostic-mount")
+        let readOnlyOwnershipURL = APFSGameVolume.ownershipURL(for: readOnlyRecord.imageURL)
+        let readOnlyOwnership = try Data(contentsOf: readOnlyOwnershipURL)
+        readOnlyMount.mountedReadOnly = true
+        let readOnlyStart = readOnlyMount.commands.count
+        let readOnlyError = try rejection("a diagnostic read-only volume cannot be used for game operations") {
+            _ = try readOnlyMount.helper.remount(readOnlyRecord,
+                cancellation: InstallCancellation(), progress: { _ in })
+        }
+        try expect(readOnlyError.localizedDescription.contains(L("The APFS game volume is mounted read-only. Reconnect it with read/write access before installing or launching the game.")),
+                   "A read-only mount produces a clear read/write reconnect instruction")
+        try expect(!readOnlyMount.helper.isMounted(readOnlyRecord),
+                   "The cheap usability check rejects a read-only diagnostic mount")
+        try expect(readOnlyMount.commands.dropFirst(readOnlyStart).allSatisfy { $0.first == "info" },
+                   "A read-only mount is never detached, reattached, repaired, or made writable automatically")
+        try expect(try Data(contentsOf: readOnlyOwnershipURL) == readOnlyOwnership,
+                   "Rejecting a read-only mount preserves the existing ownership record")
+
+        let invalidLeaves: [(String, [[String: Any]])] = [
+            ("zero-apfs-leaf", [["dev-entry": "/dev/disk901s2", "content-hint": "7C3457EF-0000-11AA-AA11-00306543ECAC"]]),
+            ("multiple-apfs-leaves", [
+                ["dev-entry": Fixture.leaf, "content-hint": Fixture.apfsLeafHint],
+                ["dev-entry": "/dev/disk902s2", "content-hint": Fixture.apfsLeafHint]]),
+            ("unsafe-apfs-device", [["dev-entry": "/dev/disk902s1; unexpected", "content-hint": Fixture.apfsLeafHint]]),
+            ("unknown-leaf-hint", [["dev-entry": Fixture.leaf, "content-hint": "unknown-filesystem", "volume-kind": "apfs"]]),
+            ("container-is-not-volume", [["dev-entry": "/dev/disk901s2", "content-hint": "Apple_APFS", "volume-kind": "apfs"]])
+        ]
+        for (name, entities) in invalidLeaves {
+            let (item, savedRecord) = try preparedFixture(name)
+            item.mounted = false
+            item.unmountedEntities = entities
+            let first = item.commands.count
+            _ = try rejection("ambiguous or invalid APFS volume candidate") {
+                _ = try item.helper.remount(savedRecord, cancellation: InstallCancellation(), progress: { _ in })
+            }
+            try expect(!item.commands.dropFirst(first).contains(where: { ["mountvol", "attach", "create", "detach"].contains($0.first ?? "") }),
+                       "Invalid or ambiguous leaf metadata never reaches a mount or image mutation")
+        }
+        let (foreignLeaf, foreignLeafRecord) = try preparedFixture("foreign-image-leaf")
+        foreignLeaf.mounted = false
+        foreignLeaf.unmountedEntities = []
+        foreignLeaf.additionalImages = [["image-path": foreignLeaf.root.appendingPathComponent("foreign.sparsebundle").path,
+                                        "system-entities": [["dev-entry": Fixture.leaf, "content-hint": Fixture.apfsLeafHint]]]]
+        let foreignLeafStart = foreignLeaf.commands.count
+        _ = try rejection("only another image supplies an APFS leaf") {
+            _ = try foreignLeaf.helper.remount(foreignLeafRecord,
+                cancellation: InstallCancellation(), progress: { _ in })
+        }
+        try expect(!foreignLeaf.commands.dropFirst(foreignLeafStart).contains(where: { $0.first == "mountvol" }),
+                   "A valid leaf from a foreign image cannot be adopted for recovery")
 
         let foreign = try fixture("foreign-image")
         let foreignImage = foreign.destination.appendingPathExtension("sparsebundle")
@@ -187,17 +557,21 @@ enum APFSGameVolumeTests {
         let uuidPrepared = try wrongUUID.helper.prepareInstallation(at: wrongUUID.destination,
             cancellation: InstallCancellation(), progress: { _ in })
         guard let uuidRecord = uuidPrepared.record else { throw LauncherFailure("UUID test record is missing") }
+        wrongUUID.mounted = false
         wrongUUID.mountedUUID = "33333333-3333-3333-3333-333333333333"
         _ = try rejection("mounted volume UUID differs from the saved record") {
             _ = try wrongUUID.helper.remount(uuidRecord, cancellation: InstallCancellation(), progress: { _ in })
         }
         try expect(wrongUUID.commands.filter { $0.first == "create" }.count == 1,
                    "A volume identity mismatch never recreates the backing image")
+        try expect(wrongUUID.commands.filter { $0.first == "mountvol" }.count == 1,
+                   "A remounted volume must still pass the saved UUID check")
 
         let wrongMarker = try fixture("wrong-mounted-marker")
         let markerPrepared = try wrongMarker.helper.prepareInstallation(at: wrongMarker.destination,
             cancellation: InstallCancellation(), progress: { _ in })
         guard let markerRecord = markerPrepared.record else { throw LauncherFailure("Marker test record is missing") }
+        wrongMarker.mounted = false
         let markerURL = wrongMarker.mount.appendingPathComponent(APFSGameVolume.markerName)
         var marker = try JSONSerialization.jsonObject(with: Data(contentsOf: markerURL)) as! [String: Any]
         marker["identifier"] = UUID().uuidString
@@ -208,6 +582,8 @@ enum APFSGameVolumeTests {
         }
         try expect(try Data(contentsOf: markerURL) == changedMarker,
                    "A mismatched mounted ownership marker is never overwritten")
+        try expect(wrongMarker.commands.filter { $0.first == "mountvol" }.count == 1,
+                   "A remounted volume must still pass its ownership marker check")
 
         let missing = try fixture("disconnected-drive")
         let mounted = try missing.helper.prepareInstallation(at: missing.destination,
@@ -265,20 +641,41 @@ enum APFSGameVolumeTests {
     }
 
     private final class Fixture {
+        static let leaf = "/dev/disk902s1"
+        static let apfsLeafHint = "41504653-0000-11AA-AA11-00306543ECAC"
         let root: URL
         let backing: URL
         let mount: URL
         var destination: URL { backing.appendingPathComponent("Firestorm Midnight", isDirectory: true) }
         var commands = [[String]]()
         var attached = false
+        var mounted = true
+        var inspectionReportsMounted: Bool?
         var backingSupportsCloning = false
         var backingIsConnected = true
         var mountedUUID = "22222222-2222-2222-2222-222222222222"
+        var mountedReadOnly = false
         var freeBytes: Int64? = 166 * 1024 * 1024 * 1024
         var attachOutput: Data?
         var afterCreate: (() -> Void)?
         var createFailuresRemaining = 0
         var additionalMounts = [URL]()
+        var unmountedEntities: [[String: Any]]?
+        var additionalImages = [[String: Any]]()
+        var mountStatus: Int32 = 0
+        var mountAfterAttempt = true
+        var mountError = ""
+        var gameRunning = false
+        var attachmentWriteable: Bool? = true
+        var detachStatus: Int32 = 0
+        var detachError = ""
+        var afterDetach: (() -> Void)?
+        var attachStatus: Int32 = 0
+        var attachError = ""
+        var mountAfterAttach = true
+        var infoCalls = 0
+        var beforeInfo: ((Int) -> Void)?
+        var shadowMetadata = [String: Any]()
         var image: URL?
         var helper: APFSGameVolume {
             APFSGameVolume(runner: { [unowned self] in try command($0) },
@@ -293,12 +690,13 @@ enum APFSGameVolumeTests {
                           additionalMounts.contains(where: { $0.standardizedFileURL == url.standardizedFileURL }) else {
                         throw LauncherFailure("The injected volume validator refused an unrelated path")
                     }
-                    if !attached {
+                    if !attached || !(inspectionReportsMounted ?? mounted) {
                         return .init(fileSystem: "exfat", supportsCloning: false, uuid: nil)
                     }
                     return .init(fileSystem: "apfs", supportsCloning: true,
-                                 uuid: mountedUUID)
-                }, availableBytes: { [unowned self] _ in freeBytes })
+                                 uuid: mountedUUID, isReadOnly: mountedReadOnly)
+                }, availableBytes: { [unowned self] _ in freeBytes },
+                gameIsRunning: { [unowned self] in gameRunning })
         }
         init(root: URL) throws {
             self.root = root
@@ -311,9 +709,17 @@ enum APFSGameVolumeTests {
             try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
         }
         private func entities() -> [[String: Any]] {
-            [["dev-entry": "/dev/test-virtual-disk", "content-hint": "GUID_partition_scheme"]] +
+            if !mounted {
+                return unmountedEntities ?? [
+                    ["dev-entry": "/dev/disk901", "content-hint": "GUID_partition_scheme"],
+                    ["dev-entry": "/dev/disk901s2", "content-hint": "7C3457EF-0000-11AA-AA11-00306543ECAC"],
+                    ["dev-entry": "/dev/disk902", "content-hint": "EF57347C-0000-11AA-AA11-00306543ECAC"],
+                    ["dev-entry": Self.leaf, "content-hint": Self.apfsLeafHint]
+                ]
+            }
+            return [["dev-entry": "/dev/disk901", "content-hint": "GUID_partition_scheme"]] +
                 ([mount] + additionalMounts).map { ["mount-point": $0.path, "volume-kind": "apfs",
-                    "content-hint": "Apple_APFS", "dev-entry": "/dev/test-virtual-volume"] }
+                    "content-hint": Self.apfsLeafHint, "dev-entry": Self.leaf] }
         }
         private func command(_ arguments: [String]) throws -> APFSGameVolume.CommandResult {
             commands.append(arguments)
@@ -337,14 +743,32 @@ enum APFSGameVolumeTests {
                 afterCreate?()
                 return .init(status: 0, output: Data(), error: "")
             case "info":
-                let images: [[String: Any]] = attached && image != nil
+                infoCalls += 1
+                beforeInfo?(infoCalls)
+                var images: [[String: Any]] = attached && image != nil
                     ? [["image-path": image!.path, "system-entities": entities()]] : []
+                if !images.isEmpty, let attachmentWriteable { images[0]["writeable"] = attachmentWriteable }
+                if !images.isEmpty { images[0].merge(shadowMetadata, uniquingKeysWith: { _, new in new }) }
+                images += additionalImages
                 return .init(status: 0, output: try plist(["images": images]), error: "")
             case "attach":
+                guard attachStatus == 0 else { return .init(status: attachStatus, output: Data(), error: attachError) }
                 attached = true
+                mounted = mountAfterAttach
                 return .init(status: 0, output: try attachOutput ?? plist(["system-entities": entities()]), error: "")
+            case "mountvol":
+                guard arguments == ["mountvol", Self.leaf, "-plist", "-timeout", "30"] else {
+                    throw LauncherFailure("The injected runner refused an unexpected mount target")
+                }
+                mounted = mountAfterAttempt
+                return .init(status: mountStatus, output: Data(), error: mountError)
             case "detach":
+                guard arguments == ["detach", "/dev/disk901"] else {
+                    throw LauncherFailure("The injected runner refused an unsafe or forced detach target")
+                }
+                guard detachStatus == 0 else { return .init(status: detachStatus, output: Data(), error: detachError) }
                 attached = false
+                afterDetach?()
                 return .init(status: 0, output: Data(), error: "")
             default: throw LauncherFailure("The injected runner refused an unexpected hdiutil operation")
             }

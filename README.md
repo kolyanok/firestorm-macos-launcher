@@ -14,7 +14,7 @@ This repository contains launcher and compatibility-patch source code, build met
 
 ## Download
 
-**Full data download testing:** [v1.1.16-preview.5](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.5) automatically creates and mounts an APFS game image when installing on exFAT, fixes false low-space errors and memory growth, and adds persistent diagnostics. This is a pre-release; automatic updates continue using stable releases.
+**Full data download testing:** [v1.1.16-preview.6](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.6) automatically reconnects an owned APFS image after a failed volume mount, adds persistent mount diagnostics, prevents idle system sleep during downloads, and includes automatic external-drive setup, space-check and memory fixes. This is a pre-release; automatic updates continue using stable releases.
 
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 

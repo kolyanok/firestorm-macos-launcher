@@ -3,6 +3,7 @@ import Darwin
 
 /// A launcher-owned APFS filesystem inside an ordinary sparsebundle file. The
 /// backing disk is never repartitioned, formatted, erased, or detached here.
+/// A stale, unmounted image connection may be detached and reattached once.
 struct APFSGameVolume {
     struct Record: Codable, Equatable {
         let version: Int
@@ -32,8 +33,10 @@ struct APFSGameVolume {
         let supportsCloning: Bool
         let uuid: String?
         let name: String?
-        init(fileSystem: String, supportsCloning: Bool, uuid: String?, name: String? = nil) {
+        let isReadOnly: Bool
+        init(fileSystem: String, supportsCloning: Bool, uuid: String?, name: String? = nil, isReadOnly: Bool = false) {
             self.fileSystem = fileSystem; self.supportsCloning = supportsCloning; self.uuid = uuid; self.name = name
+            self.isReadOnly = isReadOnly
         }
     }
     struct CommandResult {
@@ -42,11 +45,45 @@ struct APFSGameVolume {
         let error: String
         init(status: Int32, output: Data, error: String = "") { self.status = status; self.output = output; self.error = error }
     }
+    struct CommandFailure: LocalizedError {
+        let stage: String
+        let code: Int32
+        let detail: String
+        let userMessage: String?
+
+        init(stage: String, code: Int32, detail: String, userMessage: String? = nil) {
+            self.stage = stage; self.code = code
+            self.detail = String(detail.prefix(4096)); self.userMessage = userMessage
+        }
+        var errorDescription: String? {
+            if let userMessage {
+                return userMessage + "\n" + LF("macOS returned code %@: %@", String(code), String(detail.prefix(900)))
+            }
+            return LF("The APFS image %@ operation failed with code %@. The image has been kept for recovery. %@",
+                      stage, String(code), String(detail.prefix(900)))
+        }
+    }
     typealias Runner = ([String]) throws -> CommandResult
+    private struct AttachedImage {
+        let mount: URL?
+        let entities: [[String: Any]]
+        let writeable: Bool?
+        let hasShadow: Bool
+    }
+    private struct RecoveryDevices: Equatable {
+        let whole: String
+        let leaf: String
+        let bindings: [String]
+    }
+    private struct ImageIdentity: Equatable {
+        let filesystem: UInt64
+        let file: UInt64
+    }
     private struct Marker: Codable { let version: Int; let identifier: String; let imagePath: String }
     private let runner: Runner
     private let inspectVolume: (URL) throws -> VolumeInfo
     private let availableBytes: (URL) -> Int64?
+    private let gameIsRunning: () -> Bool
     private let files = FileManager.default
     static let logicalSizeGiB = 160
     static let minimumBackingFreeBytes: Int64 = 3_000_000_000
@@ -54,8 +91,10 @@ struct APFSGameVolume {
 
     init(runner: @escaping Runner = APFSGameVolume.runHdiutil,
          inspectVolume: @escaping (URL) throws -> VolumeInfo = APFSGameVolume.volumeInfo,
-         availableBytes: @escaping (URL) -> Int64? = { VolumeCapacity.availableBytes(at: $0) }) {
+         availableBytes: @escaping (URL) -> Int64? = { VolumeCapacity.availableBytes(at: $0) },
+         gameIsRunning: @escaping () -> Bool = LauncherCore.gameIsRunning) {
         self.runner = runner; self.inspectVolume = inspectVolume; self.availableBytes = availableBytes
+        self.gameIsRunning = gameIsRunning
     }
 
     static func ownershipURL(for image: URL) -> URL { image.appendingPathExtension("firestorm.json") }
@@ -166,23 +205,36 @@ struct APFSGameVolume {
     private func mount(_ original: Record, cancellation: InstallCancellation, progress: (String) -> Void) throws -> Prepared {
         var record = original
         try cancellation.check()
+        // Serialize all cooperating launcher mount/attach operations with a
+        // reconnect, not only its final detach step. The public entry points
+        // can resume pending creation without acquiring this lock recursively.
+        let connectionLock = try recoveryLock(for: record)
+        defer { _ = flock(connectionLock, LOCK_UN); Darwin.close(connectionLock) }
         progress(L("Mounting the APFS game volume…"))
         let info = try runner(["info", "-plist"])
         guard info.status == 0 else { throw commandFailure("info", result: info) }
         let mount: URL
-        if let attached = try attachedMount(for: record.imageURL, output: info.output) {
-            mount = attached
+        if let attached = try attachedImage(for: record.imageURL, output: info.output) {
+            // An attached disk image need not currently have a mounted APFS
+            // volume. Preserve that state instead of treating it as absent.
+            mount = try mountedVolume(in: attached, record: record, cancellation: cancellation, progress: progress)
         } else {
             try cancellation.check()
-            let attached = try runner(["attach", "-plist", "-nobrowse", "-owners", "on", record.imagePath])
+            let attached = try runner(["attach", "-plist", "-nobrowse", "-noautofsck", "-owners", "on", record.imagePath])
             guard attached.status == 0 else { throw commandFailure("attach", result: attached) }
-            guard let actualMount = try mountPoint(in: plist(attached.output)) else {
-                throw LauncherFailure(L("The APFS image mounted without a usable game volume. The image has been kept for recovery."))
+            if let actualMount = try mountPoint(in: plist(attached.output)) {
+                mount = actualMount
+            } else {
+                let current = try runner(["info", "-plist"])
+                guard current.status == 0 else { throw commandFailure("info", result: current) }
+                guard let state = try attachedImage(for: record.imageURL, output: current.output) else {
+                    throw LauncherFailure(L("The APFS image mounted without a usable game volume. The image has been kept for recovery."))
+                }
+                mount = try mountedVolume(in: state, record: record, cancellation: cancellation, progress: progress)
             }
-            mount = actualMount
         }
         try cancellation.check()
-        let volume = try validateMount(mount, record: record, allowInitialization: true)
+        let volume = try validateMount(mount, record: record, allowInitialization: record.volumeUUID == nil)
         record.creationComplete = true
         record.volumeUUID = volume.uuid ?? record.volumeUUID
         record.mountPath = mount.path
@@ -198,6 +250,9 @@ struct APFSGameVolume {
         }
         try requireNoSymlinks(mount)
         let volume = try inspectVolume(mount)
+        guard !volume.isReadOnly else {
+            throw LauncherFailure(L("The APFS game volume is mounted read-only. Reconnect it with read/write access before installing or launching the game."))
+        }
         guard volume.fileSystem.lowercased() == "apfs", volume.supportsCloning,
               record.volumeUUID == nil || volume.uuid == record.volumeUUID else {
             throw LauncherFailure(L("The mounted image is not the expected APFS game volume."))
@@ -219,15 +274,202 @@ struct APFSGameVolume {
         return volume
     }
 
-    private func attachedMount(for image: URL, output: Data) throws -> URL? {
+    private func attachedImage(for image: URL, output: Data) throws -> AttachedImage? {
         let information = try plist(output)
-        guard let images = information["images"] as? [[String: Any]] else { return nil }
+        guard let images = information["images"] as? [[String: Any]] else {
+            throw LauncherFailure(L("macOS returned an invalid disk image status."))
+        }
+        var matches = [[String: Any]]()
         for attached in images {
             guard let path = attached["image-path"] as? String, path.hasPrefix("/"), !path.utf8.contains(0),
                   samePath(URL(fileURLWithPath: path), image) else { continue }
-            return try mountPoint(in: attached)
+            matches.append(attached)
         }
-        return nil
+        guard matches.count <= 1 else {
+            throw LauncherFailure(L("macOS reported multiple attachments for the managed APFS image."))
+        }
+        guard let attached = matches.first else { return nil }
+        return AttachedImage(mount: try mountPoint(in: attached),
+                             entities: attached["system-entities"] as? [[String: Any]] ?? [],
+                             writeable: attached["writeable"] as? Bool,
+                             hasShadow: hasShadow(in: attached))
+    }
+
+    private func hasShadow(in image: [String: Any]) -> Bool {
+        if let raw = image["shadow-path"] {
+            guard let path = raw as? String else { return true }
+            if !path.isEmpty { return true }
+        }
+        if let raw = image["shadow-paths"] {
+            guard let paths = raw as? [String] else { return true }
+            if !paths.isEmpty { return true }
+        }
+        return false
+    }
+
+    private func mountedVolume(in attached: AttachedImage, record: Record, cancellation: InstallCancellation,
+                               progress: (String) -> Void) throws -> URL {
+        if let mounted = attached.mount { return mounted }
+        // This is the APFS *volume* content hint, not Apple_APFS (the physical
+        // store/container). Only a leaf from the exact owned image is eligible.
+        let volumeHint = "41504653-0000-11AA-AA11-00306543ECAC"
+        let candidates = attached.entities.filter {
+            ($0["content-hint"] as? String)?.uppercased() == volumeHint
+        }.compactMap { $0["dev-entry"] as? String }
+        guard candidates.count == 1, let device = candidates.first, safeDevice(device, leaf: true) else {
+            throw LauncherFailure(L("The attached image does not contain one identifiable APFS game volume. The image and game data have been kept."))
+        }
+        try cancellation.check()
+        progress(L("Mounting the existing APFS game volume…"))
+        let result = try runner(["mountvol", device, "-plist", "-timeout", "30"])
+        // A mount request can report failure after mounting the volume, or
+        // succeed without leaving it mounted. Re-read the actual image state.
+        let current = try runner(["info", "-plist"])
+        guard current.status == 0 else { throw commandFailure("info", result: current) }
+        let refreshed = try attachedImage(for: record.imageURL, output: current.output)
+        try cancellation.check()
+        if let mount = refreshed?.mount { return mount }
+        if let cached = try cachedMountedVolume(for: record) { return cached }
+        let failure = commandFailure("mountvol", result: result, userMessage:
+            L("The APFS game image is attached, but its filesystem could not be mounted. The image and game data have been kept."))
+        guard let refreshed else { throw failure }
+        return try reconnect(record: record, original: attached, current: refreshed, sourceLeaf: device,
+                             failure: failure, cancellation: cancellation, progress: progress)
+    }
+
+    /// One finite reconnect cycle, only after a mount failure. This method does
+    /// not call mountedVolume again, so persistent filesystem errors cannot
+    /// become a detach/attach loop.
+    private func reconnect(record: Record, original: AttachedImage, current: AttachedImage,
+                           sourceLeaf: String, failure: CommandFailure, cancellation: InstallCancellation,
+                           progress: (String) -> Void) throws -> URL {
+        guard record.creationComplete, let uuid = record.volumeUUID, UUID(uuidString: uuid) != nil,
+              original.writeable == true, current.writeable == true,
+              !original.hasShadow, !current.hasShadow,
+              let expected = recoveryDevices(in: original), expected.leaf == sourceLeaf,
+              recoveryDevices(in: current) == expected, !gameIsRunning() else { throw failure }
+        try requireCurrentOwnership(record)
+        let identity = try imageIdentity(record.imageURL)
+
+        try cancellation.check()
+        let latest = try runner(["info", "-plist"])
+        guard latest.status == 0 else { throw commandFailure("info", result: latest) }
+        guard let state = try attachedImage(for: record.imageURL, output: latest.output) else { throw failure }
+        if let mount = state.mount { return mount }
+        // hdiutil can omit a mount point from stale status. A previously known
+        // path with this UUID still proves that the volume is mounted.
+        if let cached = try cachedMountedVolume(for: record) { return cached }
+        guard state.writeable == true, !state.hasShadow, recoveryDevices(in: state) == expected else { throw failure }
+        try requireCurrentOwnership(record)
+        guard try imageIdentity(record.imageURL) == identity else { throw failure }
+        try cancellation.check()
+        guard !gameIsRunning() else { throw failure }
+        progress(L("Reconnecting the APFS game image…"))
+        let detached = try runner(["detach", expected.whole]) // Never force a detach.
+        guard detached.status == 0 else { throw commandFailure("detach", result: detached) }
+        try cancellation.check()
+
+        let afterDetach = try runner(["info", "-plist"])
+        guard afterDetach.status == 0 else { throw commandFailure("info", result: afterDetach) }
+        if let concurrent = try attachedImage(for: record.imageURL, output: afterDetach.output) {
+            if let mount = concurrent.mount { return mount }
+            if let cached = try cachedMountedVolume(for: record) { return cached }
+            // Another process has attached the image again. Do not interfere
+            // with it or start a second reset of that connection.
+            throw failure
+        }
+        try requireCurrentOwnership(record)
+        guard try imageIdentity(record.imageURL) == identity else { throw failure }
+        try cancellation.check()
+        guard !gameIsRunning() else { throw failure }
+        progress(L("Reattaching the existing APFS game image…"))
+        let attached = try runner(["attach", "-plist", "-nobrowse", "-noautofsck", "-owners", "on", record.imagePath])
+        try cancellation.check()
+        if attached.status == 0, let mount = try mountPoint(in: plist(attached.output)) { return mount }
+        let afterAttach = try runner(["info", "-plist"])
+        guard afterAttach.status == 0 else { throw commandFailure("info", result: afterAttach) }
+        if let mounted = try attachedImage(for: record.imageURL, output: afterAttach.output)?.mount { return mounted }
+        if let cached = try cachedMountedVolume(for: record) { return cached }
+        throw commandFailure("attach", result: attached, userMessage:
+            L("The APFS game image is attached, but its filesystem could not be mounted. The image and game data have been kept."))
+    }
+
+    private func recoveryDevices(in image: AttachedImage) -> RecoveryDevices? {
+        guard image.mount == nil, !image.entities.contains(where: { $0["mount-point"] != nil }) else { return nil }
+        let whole = image.entities.filter { ($0["content-hint"] as? String) == "GUID_partition_scheme" }
+            .compactMap { $0["dev-entry"] as? String }
+        let leaf = image.entities.filter {
+            ($0["content-hint"] as? String)?.uppercased() == "41504653-0000-11AA-AA11-00306543ECAC"
+        }.compactMap { $0["dev-entry"] as? String }
+        guard whole.count == 1, leaf.count == 1, safeDevice(whole[0], leaf: false), safeDevice(leaf[0], leaf: true) else { return nil }
+        let bindings = image.entities.compactMap { entity -> String? in
+            guard let device = entity["dev-entry"] as? String else { return nil }
+            return device + "|" + (entity["content-hint"] as? String ?? "")
+        }.sorted()
+        return RecoveryDevices(whole: whole[0], leaf: leaf[0], bindings: bindings)
+    }
+
+    private func safeDevice(_ device: String, leaf: Bool) -> Bool {
+        let prefix = "/dev/disk"
+        guard device.hasPrefix(prefix), device.utf8.count <= 64 else { return false }
+        let components = device.dropFirst(prefix.count).utf8.split(separator: UInt8(ascii: "s"), omittingEmptySubsequences: false)
+        return components.count == (leaf ? 2 : 1) && components.allSatisfy {
+            !$0.isEmpty && $0.allSatisfy { (48...57).contains($0) }
+        }
+    }
+
+    private func cachedMountedVolume(for record: Record) throws -> URL? {
+        guard let uuid = record.volumeUUID, let path = record.mountPath else { return nil }
+        let mount = URL(fileURLWithPath: path, isDirectory: true)
+        guard files.fileExists(atPath: mount.path), (try? requireNoSymlinks(mount)) != nil,
+              let volume = try? inspectVolume(mount), volume.fileSystem.lowercased() == "apfs",
+              volume.uuid == uuid else { return nil }
+        // In particular this rejects a diagnostic read-only mount rather than
+        // flipping an explicitly read-only image connection back to writable.
+        _ = try validateMount(mount, record: record, allowInitialization: false)
+        return mount
+    }
+
+    private func requireCurrentOwnership(_ record: Record) throws {
+        try requireImage(record.imageURL)
+        let saved = try readRecord(Self.ownershipURL(for: record.imageURL))
+        try validate(saved)
+        guard saved.creationComplete, saved.identifier == record.identifier,
+              saved.imagePath == record.imagePath, saved.requestedDestinationPath == record.requestedDestinationPath,
+              saved.relativeGameFolder == record.relativeGameFolder, saved.volumeUUID == record.volumeUUID else {
+            throw LauncherFailure(L("The APFS game image ownership does not match this installation."))
+        }
+    }
+
+    private func imageIdentity(_ image: URL) throws -> ImageIdentity {
+        try requireImage(image)
+        let attributes = try files.attributesOfItem(atPath: image.path)
+        guard let filesystem = attributes[.systemNumber] as? NSNumber,
+              let file = attributes[.systemFileNumber] as? NSNumber else {
+            throw LauncherFailure(L("The APFS game image could not be safely locked for reconnecting. The image and game data have been kept."))
+        }
+        return ImageIdentity(filesystem: filesystem.uint64Value, file: file.uint64Value)
+    }
+
+    private func recoveryLock(for record: Record) throws -> Int32 {
+        let path = record.imageURL.appendingPathExtension("firestorm.lock")
+        try requireNoSymlinks(path)
+        let descriptor = Darwin.open(path.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            throw LauncherFailure(L("The APFS game image could not be safely locked for reconnecting. The image and game data have been kept."))
+        }
+        var attributes = stat()
+        guard fstat(descriptor, &attributes) == 0,
+              attributes.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              attributes.st_uid == getuid(), attributes.st_nlink == 1 else {
+            Darwin.close(descriptor)
+            throw LauncherFailure(L("The APFS game image could not be safely locked for reconnecting. The image and game data have been kept."))
+        }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            Darwin.close(descriptor)
+            throw LauncherFailure(L("Another launcher is already reconnecting this APFS game image."))
+        }
+        return descriptor
     }
 
     private func mountPoint(in information: [String: Any]) throws -> URL? {
@@ -354,9 +596,9 @@ struct APFSGameVolume {
 
     private func samePath(_ first: URL, _ second: URL) -> Bool { first.standardizedFileURL.path == second.standardizedFileURL.path }
     private func volumeName(_ record: Record) -> String { "Firestorm Games " + record.identifier.prefix(8) }
-    private func commandFailure(_ operation: String, result: CommandResult) -> LauncherFailure {
-        let detail = result.error.isEmpty ? String(decoding: result.output.prefix(900), as: UTF8.self) : String(result.error.prefix(900))
-        return LauncherFailure(LF("The APFS image %@ operation failed with code %@. The image has been kept for recovery. %@", operation, String(result.status), detail))
+    private func commandFailure(_ operation: String, result: CommandResult, userMessage: String? = nil) -> CommandFailure {
+        let detail = result.error.isEmpty ? String(decoding: result.output.prefix(4096), as: UTF8.self) : String(result.error.prefix(4096))
+        return CommandFailure(stage: operation, code: result.status, detail: detail, userMessage: userMessage)
     }
 
     static func volumeInfo(at url: URL) throws -> VolumeInfo {
@@ -365,9 +607,9 @@ struct APFSGameVolume {
         let name = withUnsafeBytes(of: filesystem.f_fstypename) { bytes in
             String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
         }
-        let values = try url.resourceValues(forKeys: [.volumeSupportsFileCloningKey, .volumeUUIDStringKey, .volumeNameKey])
+        let values = try url.resourceValues(forKeys: [.volumeSupportsFileCloningKey, .volumeUUIDStringKey, .volumeNameKey, .volumeIsReadOnlyKey])
         return VolumeInfo(fileSystem: name, supportsCloning: values.volumeSupportsFileCloning == true,
-                          uuid: values.volumeUUIDString, name: values.volumeName)
+                          uuid: values.volumeUUIDString, name: values.volumeName, isReadOnly: values.volumeIsReadOnly == true)
     }
 
     static func runHdiutil(_ arguments: [String]) throws -> CommandResult {

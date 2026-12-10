@@ -83,6 +83,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var installCancellation: InstallCancellation?
     private var pendingInstallDestination: URL?
     private var managedVolumeRecord: APFSGameVolume.Record?
+    private let volumeDiagnostics = APFSVolumeDiagnostics()
     private var managedVolumeUnavailable = false
     private var managedVolumeInvalid = false
     private var preparingVolume = false
@@ -409,8 +410,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else if let pendingInstallDestination { path.stringValue = LF("Install location: %@", pendingInstallDestination.path) }
         else { path.stringValue = selected?.root.path ?? LF("Install location: %@", installDestination.path) }
         path.toolTip = path.stringValue
-        if managedVolumeUnavailable {
-            detail.stringValue = L("Reconnect the external drive, then click Play or Verify to retry mounting the game image. Its saved installation is kept.")
+        if managedVolumeUnavailable, let record = managedVolumeRecord {
+            if FileManager.default.fileExists(atPath: record.imageURL.path) {
+                detail.stringValue = L("The drive and game image are available, but the APFS game volume could not be mounted. Click Play or Verify to retry, or open Logs for details. The image is kept.")
+            } else if FileManager.default.fileExists(atPath: record.backingDirectory.path) {
+                detail.stringValue = L("The drive is available, but the saved game image is missing. Restore the image or choose another client. No replacement image will be created automatically.")
+            } else {
+                detail.stringValue = L("Reconnect the external drive, then click Play or Verify to retry mounting the game image. Its saved installation is kept.")
+            }
         } else if pendingInstallDestination == nil {
             detail.stringValue = selected.flatMap { coldStartNoticeIdentity(for:$0) } == nil ? Self.defaultHint : Self.coldStartHint
         }
@@ -562,6 +569,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         UserDefaults.standard.string(forKey: Self.managedDestinationPreference).map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
+    private nonisolated static func volumeHelper(recorder: APFSVolumeDiagnostics) -> APFSGameVolume {
+        return APFSGameVolume(runner: { arguments in
+            try recorder.run(arguments, using: APFSGameVolume.runHdiutil)
+        })
+    }
+
     private func mountManagedVolume(for action: ManagedVolumeAction) {
         guard !busy, !updates.isPreparing, let record = managedVolumeRecord else { return }
         let token = InstallCancellation()
@@ -572,10 +585,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         badge.stringValue = L("PREPARING GAME VOLUME")
         log(L("Mounting the APFS game image…"))
         updateButtons()
+        let recorder = volumeDiagnostics
         DispatchQueue.global(qos: .userInitiated).async {
+            let helper = Self.volumeHelper(recorder: recorder)
             let result = Result {
-                try APFSGameVolume().remount(record, cancellation: token) { message in
-                    DispatchQueue.main.async { self.status.stringValue = message }
+                try recorder.operation("remount") {
+                    try helper.remount(record, cancellation: token) { message in
+                        DispatchQueue.main.async { self.status.stringValue = message }
+                    }
                 }
             }
             DispatchQueue.main.async {
@@ -623,7 +640,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.managedVolumeUnavailable = true
                     self.selected = nil
                     self.badge.stringValue = L("GAME VOLUME UNAVAILABLE")
-                    self.diagnostics.record(.selectClient, error: error)
+                    self.diagnostics.record(.mountVolume, error: error)
                     self.displayPath()
                     self.log(error.localizedDescription, error: true)
                     self.updateButtons()
@@ -692,17 +709,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         log(L("Preparing the game installation volume…"))
         let currentLocale = locale
         let installer = CleanInstaller(core:core)
+        let recorder = volumeDiagnostics
         DispatchQueue.global(qos:.userInitiated).async {
+            let helper = Self.volumeHelper(recorder: recorder)
             let result = Result {
-                let prepared = try APFSGameVolume().prepareInstallation(at: target, cancellation: token, progress: { message in
-                    DispatchQueue.main.async { self.status.stringValue = message }
-                }, recordCreated: { record in
-                    // Persist ownership before hdiutil creates any image and
-                    // preserve every updated record if the process is stopped.
-                    DispatchQueue.main.sync {
-                        self.persistManagedVolume(record, installationPending: true)
-                    }
-                })
+                let prepared = try recorder.operation("prepare") {
+                    try helper.prepareInstallation(at: target, cancellation: token, progress: { message in
+                        DispatchQueue.main.async { self.status.stringValue = message }
+                    }, recordCreated: { record in
+                        // Persist ownership before hdiutil creates any image and
+                        // preserve every updated record if the process is stopped.
+                        DispatchQueue.main.sync {
+                            self.persistManagedVolume(record, installationPending: true)
+                        }
+                    })
+                }
                 DispatchQueue.main.sync {
                     if let record = prepared.record {
                         self.persistManagedVolume(record, destination: prepared.destination, installationPending: true)
@@ -729,15 +750,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 }
             }
             DispatchQueue.main.async {
+                let failedPreparingVolume = self.preparingVolume
                 self.preparingVolume = false
                 self.busy = false; self.installCancellation = nil; self.downloadBar.isHidden = true
                 switch result {
                 case .success(let installed):self.saveSelection(installed); self.badge.stringValue = L("READY TO PLAY"); self.log(L("Installed. Click Play to start Firestorm.")); self.detail.stringValue = Self.coldStartHint
                 case .failure(let error):
-                    if !token.isCancelled { self.diagnostics.record(.install, error: error) }
-                    self.badge.stringValue = L("INSTALL PAUSED")
+                    if !token.isCancelled { self.diagnostics.record(failedPreparingVolume ? .mountVolume : .install, error: error) }
+                    if failedPreparingVolume, self.managedVolumeRecord != nil {
+                        self.managedVolumeUnavailable = true
+                        self.badge.stringValue = L("GAME VOLUME UNAVAILABLE")
+                        self.displayPath()
+                    } else {
+                        self.badge.stringValue = L("INSTALL PAUSED")
+                        self.detail.stringValue = L("Downloaded parts are saved. Keep the same game language and click Resume install or Install game to continue.")
+                    }
                     self.log(error.localizedDescription, error: !token.isCancelled)
-                    self.detail.stringValue = L("Downloaded parts are saved. Keep the same game language and click Resume install or Install game to continue.")
                 }
                 self.updateButtons()
             }
@@ -765,9 +793,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let currentLocale = locale
         let backingVolume = managedDestination?.standardizedFileURL == selected.root.standardizedFileURL
             ? managedVolumeRecord?.imageURL.deletingLastPathComponent() : nil
+        let recorder = volumeDiagnostics
         DispatchQueue.global(qos: .utility).async {
+            let helper = Self.volumeHelper(recorder: recorder)
             let result = Result {
-                if try APFSGameVolume().requiresManagedImage(at: selected.root) {
+                if try helper.requiresManagedImage(at: selected.root) {
                     throw LauncherFailure(L("Full data download needs APFS. Choose a new installation location on this drive; the launcher will create an APFS game image automatically. Your existing client is kept."))
                 }
                 try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token, backingVolume: backingVolume) { item in
@@ -929,6 +959,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let availability = preparingVolume ? "Preparing" : (managedVolumeUnavailable ? "Unavailable" : "Available")
             report += "\n\nManaged APFS game volume: " + availability
             report += "\nImage file: " + (imageAvailable ? "Available" : "Unavailable")
+            report += "\nBacking drive: " + (FileManager.default.fileExists(atPath: record.backingDirectory.path) ? "Available" : "Unavailable")
+        }
+        if let summary = volumeDiagnostics.summary() {
+            report += "\n\n" + summary
         }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
@@ -1035,6 +1069,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         else if let selected { NSWorkspace.shared.open(selected.root) }
     }
     @objc private func openLogs() {
+        if preparingVolume || (managedVolumeRecord != nil && selected == nil) {
+            if FileManager.default.fileExists(atPath: volumeDiagnostics.logURL.path) {
+                NSWorkspace.shared.activateFileViewerSelecting([volumeDiagnostics.logURL])
+            } else {
+                log(L("The volume operation log is not available yet. Use Copy diagnostics to share the current status."))
+            }
+            return
+        }
         if let target = pendingInstallDestination {
             let downloads = CleanInstaller.stagingDirectory(for:target).appendingPathComponent("downloads",isDirectory:true)
             let log = downloads.appendingPathComponent("download.log")

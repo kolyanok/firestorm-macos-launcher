@@ -116,6 +116,9 @@ final class FullClientDownloader {
 
     func download(in game: GameInstallation, locale: String, cancellation: InstallCancellation,
                   backingVolume: URL? = nil, progress: @escaping (InstallProgress) -> Void) throws {
+        let activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
+            reason: "Downloading Firestorm game data")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         _ = try GameInstallation.inspect(game.root)
         let lock = try LauncherCore().acquireLock(game.root)
         defer { LauncherCore.releaseLock(lock) }

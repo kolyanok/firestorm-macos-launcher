@@ -2,6 +2,19 @@ import Foundation
 
 enum InterfaceTranslations {
     static let russian: [String: String] = [
+        "Reconnecting the APFS game image…": "Переподключение образа APFS игры…",
+        "Reattaching the existing APFS game image…": "Повторное подключение существующего образа APFS игры…",
+        "The APFS game image could not be safely locked for reconnecting. The image and game data have been kept.": "Не удалось безопасно заблокировать образ APFS игры для переподключения. Образ и данные игры сохранены.",
+        "Another launcher is already reconnecting this APFS game image.": "Другой лаунчер уже переподключает этот образ APFS игры.",
+        "The APFS game volume is mounted read-only. Reconnect it with read/write access before installing or launching the game.": "Том игры APFS подключён только для чтения. Подключите его в режиме чтения и записи перед установкой или запуском игры.",
+        "The drive and game image are available, but the APFS game volume could not be mounted. Click Play or Verify to retry, or open Logs for details. The image is kept.": "Диск и образ игры доступны, но подключить том APFS игры не удалось. Нажмите «Играть» или «Проверить», чтобы повторить попытку, или откройте «Логи». Образ сохранён.",
+        "The drive is available, but the saved game image is missing. Restore the image or choose another client. No replacement image will be created automatically.": "Диск доступен, но сохранённый образ игры не найден. Восстановите образ или выберите другой клиент. Новый образ автоматически создаваться не будет.",
+        "The volume operation log is not available yet. Use Copy diagnostics to share the current status.": "Журнал операций с томом пока недоступен. Нажмите «Копировать диагностику», чтобы сообщить текущее состояние.",
+        "macOS returned code %@: %@": "macOS вернула код %@: %@",
+        "macOS reported multiple attachments for the managed APFS image.": "macOS сообщила о нескольких подключениях одного образа APFS игры.",
+        "The attached image does not contain one identifiable APFS game volume. The image and game data have been kept.": "В подключённом образе не удалось однозначно определить том APFS игры. Образ и данные игры сохранены.",
+        "Mounting the existing APFS game volume…": "Подключение существующего тома APFS игры…",
+        "The APFS game image is attached, but its filesystem could not be mounted. The image and game data have been kept.": "Образ APFS игры подключён, но подключить его файловую систему не удалось. Образ и данные игры сохранены.",
         "macOS returned an invalid APFS game volume mount point.": "macOS вернула некорректную точку подключения тома APFS игры.",
         "Choose a new game folder to create its APFS game volume. Existing folders will not be replaced.": "Выберите новую папку игры для создания тома APFS. Существующие папки останутся на месте.",
         "This APFS game volume belongs to a different installation. Choose another folder.": "Этот том APFS игры относится к другой установке. Выберите другую папку.",

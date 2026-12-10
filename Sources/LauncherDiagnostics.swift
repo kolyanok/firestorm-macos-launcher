@@ -20,6 +20,7 @@ struct LauncherDiagnostics {
     enum Operation: String {
         case install = "Install game"
         case fullDownload = "Download full game data"
+        case mountVolume = "Prepare APFS game volume"
         case selectClient = "Select client"
         case verify = "Verify client"
         case repair = "Repair client"
@@ -51,6 +52,10 @@ struct LauncherDiagnostics {
     /// Report fixed launcher messages or known domains and numeric codes. Never
     /// include unrestricted error messages, userInfo, or game log contents.
     mutating func record(_ operation: Operation, error: Error) {
+        if let failure = error as? APFSGameVolume.CommandFailure {
+            appendIssue("\(operation.rawValue) failed (hdiutil \(APFSVolumeDiagnostics.safeStage(failure.stage)) \(failure.code))")
+            return
+        }
         if let failure = error as? LauncherFailure,
            let message = Self.safeLauncherFailureMessages.first(where: {
                $0 == failure.message || LauncherLocalization.text($0, language: "ru") == failure.message

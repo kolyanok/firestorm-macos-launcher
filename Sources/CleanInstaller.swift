@@ -69,6 +69,9 @@ final class CleanInstaller: @unchecked Sendable {
 
     func install(to destination: URL, locale: String, cancellation: InstallCancellation,
                  progress: @escaping (InstallProgress) -> Void) throws -> GameInstallation {
+        let activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
+            reason: "Downloading Firestorm game data")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
         let fm = FileManager.default
         let destination = destination.standardizedFileURL
         guard destination.isFileURL, destination.path != "/", !fm.fileExists(atPath: destination.path) else {
