@@ -55,6 +55,7 @@ enum InterfaceTranslations {
         "The APFS game image is ready. Click Resume install to continue.": "Образ APFS игры готов. Нажмите «Продолжить установку».",
         "The APFS game image is mounted, but its game client could not be found. Choose an existing client or a new installation location.": "Образ APFS игры подключён, но игровой клиент в нём не найден. Выберите существующий клиент или новое место установки.",
         "GAME VOLUME UNAVAILABLE": "ТОМ ИГРЫ НЕДОСТУПЕН",
+        "FULL DATA DOWNLOAD PAUSED": "ЗАГРУЗКА ДАННЫХ ПРИОСТАНОВЛЕНА",
         "Preparing the game installation volume…": "Подготовка тома для установки игры…",
         "Full data download needs APFS. Choose a new installation location on this drive; the launcher will create an APFS game image automatically. Your existing client is kept.": "Для полной загрузки данных нужен APFS. Выберите новое место установки на этом диске: лаунчер автоматически создаст образ APFS игры. Существующий клиент останется на месте.",
         "Choose a new folder. The macOS client is included. On drives that need it, the launcher creates an APFS game image automatically.": "Выберите новую папку. Клиент macOS включён. При необходимости лаунчер автоматически создаст на выбранном диске образ APFS игры.",

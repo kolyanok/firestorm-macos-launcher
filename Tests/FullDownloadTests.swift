@@ -62,6 +62,23 @@ enum FullDownloadTests {
         try expect(String(contentsOf: native.appendingPathComponent("archive")) == "full", "failed publication retains active data")
         try fm.createSymbolicLink(at: staged.appendingPathComponent("link"), withDestinationURL: file)
         try rejects("linked data tree") { try FullClientDownloader.requireRegularTree(staged) }
+        let disconnectedRoot = temp.appendingPathComponent("disconnected-volume/Firestorm Midnight")
+        let product = disconnectedRoot.appendingPathComponent("_midnight_")
+        let disconnected = GameInstallation(root: disconnectedRoot, product: product,
+                                           app: product.appendingPathComponent("World of Warcraft.app"),
+                                           version: GameInstallation.supportedVersion)
+        let diagnosticsDirectory = temp.appendingPathComponent("persistent-diagnostics")
+        try rejects("client inspection after volume disappearance") {
+            try FullClientDownloader(resources: resources, diagnosticsDirectory: diagnosticsDirectory)
+                .download(in: disconnected, locale: "ruRU", cancellation: InstallCancellation()) { _ in }
+        }
+        let failureSummary = FullDownloadTrace.summary(for: disconnectedRoot, localDirectory: diagnosticsDirectory) ?? ""
+        try expect(failureSummary.contains("Status: failed") && failureSummary.contains("Last phase: inspect_client"),
+                   "downloader records an early opening failure outside the unavailable game volume")
+        try expect(fm.fileExists(atPath: FullDownloadTrace.logURL(for: disconnectedRoot, localDirectory: diagnosticsDirectory).path),
+                   "early download failures have a persistent local journal")
+        try expect(!fm.fileExists(atPath: disconnectedRoot.deletingLastPathComponent().path),
+                   "early diagnostic logging never recreates a disappeared mount path")
         return checks
     }
 }

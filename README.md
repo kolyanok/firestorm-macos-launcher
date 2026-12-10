@@ -14,7 +14,7 @@ This repository contains launcher and compatibility-patch source code, build met
 
 ## Download
 
-**Full data download testing:** [v1.1.16-preview.7](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.7) checks saved archives in parallel, shows verification throughput, and avoids a second complete archive read during finalization when the files are unchanged in the same session. It also includes automatic external-drive setup, guarded image reconnection, persistent diagnostics, space-check and memory fixes. This is a pre-release; automatic updates continue using stable releases.
+**Full data download testing:** [v1.1.16-preview.8](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.8) keeps download diagnostics outside the game image, refreshes disconnected-volume state, and lets a saved managed installation reconnect before resuming. It also includes parallel archive verification, same-session checksum reuse, automatic external-drive setup, guarded image reconnection, space-check and memory fixes. This is a pre-release; automatic updates continue using stable releases.
 
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 

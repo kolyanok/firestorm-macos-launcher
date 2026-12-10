@@ -112,23 +112,29 @@ final class FullClientDownloader {
         let locale: String
     }
     private let resources: URL
-    init(resources: URL = Bundle.main.resourceURL ?? Bundle.main.bundleURL) { self.resources = resources }
+    private let diagnosticsDirectory: URL?
+    init(resources: URL = Bundle.main.resourceURL ?? Bundle.main.bundleURL, diagnosticsDirectory: URL? = nil) {
+        self.resources = resources; self.diagnosticsDirectory = diagnosticsDirectory
+    }
 
     func download(in game: GameInstallation, locale: String, cancellation: InstallCancellation,
                   backingVolume: URL? = nil, progress: @escaping (InstallProgress) -> Void) throws {
         let activity = ProcessInfo.processInfo.beginActivity(options: .idleSystemSleepDisabled,
             reason: "Downloading Firestorm game data")
         defer { ProcessInfo.processInfo.endActivity(activity) }
-        _ = try GameInstallation.inspect(game.root)
-        let lock = try LauncherCore().acquireLock(game.root)
-        defer { LauncherCore.releaseLock(lock) }
-        try requireStopped()
-        let trace = try FullDownloadTrace(in: game, locale: locale, backingVolume: backingVolume)
+        let trace = try FullDownloadTrace(in: game, locale: locale, backingVolume: backingVolume,
+                                         localDirectory: diagnosticsDirectory)
         if trace.previousRunWasInterrupted {
             progress(.init(message: L("The previous full download ended unexpectedly. Resuming saved data; diagnostic logging is active."),
                            completedBytes: 0, totalBytes: 0, bytesPerSecond: 0))
         }
         do {
+            trace.phase("inspect_client")
+            _ = try GameInstallation.inspect(game.root)
+            trace.phase("lock_installation")
+            let lock = try LauncherCore().acquireLock(game.root)
+            defer { LauncherCore.releaseLock(lock) }
+            try requireStopped()
             try performDownload(in: game, locale: locale, cancellation: cancellation, backingVolume: backingVolume, trace: trace, progress: progress)
             trace.finish("completed")
         } catch {
@@ -262,6 +268,12 @@ final class FullClientDownloader {
             switch checked[number]! {
             case .success(let verified): verifiedArchives[number] = verified
             case .failure(let error):
+                if !(error is LauncherFailure) {
+                    let index = number - checkpoint.firstArchive
+                    trace.phase("resume_verify_failed", file: plan.transfers[index].part.file,
+                                part: index + 1, parts: plan.transfers.count,
+                                fields: ["local_archive": String(format: "data.%03d", number)])
+                }
                 trace.record("resume_archive_rejected", fields: ["archive": String(format: "data.%03d", number),
                              "error": error.localizedDescription])
                 // A failed device read must preserve stored data and stop. A

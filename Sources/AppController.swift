@@ -428,9 +428,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         for b in mutationButtons { b.isEnabled = controlsEnabled }
         removeClientButton?.isEnabled = controlsEnabled && selected != nil
         let anyGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false || LauncherCore.gameIsRunning()
-        fullDataButton?.isEnabled = controlsEnabled && selected != nil && !anyGameIsRunning
-        fullDataButton?.title = selected?.root == pausedFullDataRoot && pausedFullDataRoot != nil ? L("Resume full data download") : L("Download full game data")
-        fullDataButton?.toolTip = L("Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.")
+        let managedFullResume = managedVolumeRecord != nil && pausedFullDataRoot != nil
+        let fullDataRoot = selected?.root ?? (managedVolumeRecord != nil ? managedDestination : nil)
+        fullDataButton?.isEnabled = controlsEnabled && (selected != nil || managedFullResume) && !anyGameIsRunning
+        fullDataButton?.title = fullDataRoot == pausedFullDataRoot && pausedFullDataRoot != nil ? L("Resume full data download") : L("Download full game data")
+        fullDataButton?.toolTip = anyGameIsRunning ? L("Close all running copies of World of Warcraft first.") : L("Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.")
         language.isEnabled = controlsEnabled
         interfaceLanguage.isEnabled = controlsEnabled
         play.isEnabled = controlsEnabled
@@ -569,10 +571,42 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         UserDefaults.standard.string(forKey: Self.managedDestinationPreference).map { URL(fileURLWithPath: $0, isDirectory: true) }
     }
 
+    private var fullDownloadDiagnosticRoot: URL? {
+        if let selected { return selected.root }
+        if let pausedFullDataRoot { return pausedFullDataRoot }
+        guard let record = managedVolumeRecord else { return nil }
+        if let managedDestination { return managedDestination }
+        return record.mountPath.map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent(record.relativeGameFolder, isDirectory: true) }
+    }
+
+    private var idleGameBadge: String {
+        if managedVolumeUnavailable, managedVolumeRecord != nil { return L("GAME VOLUME UNAVAILABLE") }
+        if pausedFullDataRoot != nil { return L("FULL DATA DOWNLOAD PAUSED") }
+        return L("READY TO PLAY")
+    }
+
     private nonisolated static func volumeHelper(recorder: APFSVolumeDiagnostics) -> APFSGameVolume {
         return APFSGameVolume(runner: { arguments in
             try recorder.run(arguments, using: APFSGameVolume.runHdiutil)
         })
+    }
+
+    /// Observe the saved mount without issuing disk-management commands or
+    /// creating anything at a stale /Volumes path. Run filesystem probes off
+    /// the main thread, including after a data-download error.
+    private nonisolated static func managedMountIsAvailable(_ record: APFSGameVolume.Record) -> Bool {
+        guard let path = record.mountPath, let uuid = record.volumeUUID,
+              let volume = try? APFSGameVolume.volumeInfo(at: URL(fileURLWithPath: path, isDirectory: true)) else { return false }
+        return volume.fileSystem.lowercased() == "apfs" && volume.uuid == uuid && !volume.isReadOnly
+    }
+
+    private func markManagedVolumeUnavailable() {
+        managedVolumeUnavailable = true
+        selected = nil
+        badge.stringValue = L("GAME VOLUME UNAVAILABLE")
+        refreshInstalledAddons()
+        displayPath()
+        updateButtons()
     }
 
     private func mountManagedVolume(for action: ManagedVolumeAction) {
@@ -772,15 +806,16 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc private func downloadFullData() {
-        guard !busy, !updates.isPreparing, window.attachedSheet == nil, let selected else { return }
-        if managedVolumeRecord != nil, !managedVolumeActionReady {
-            mountManagedVolume(for: .fullDownload)
-            return
-        }
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil else { return }
         guard gameProcess?.isRunning != true, game?.isTerminated != false, !LauncherCore.gameIsRunning() else {
             log(L("Close all running copies of World of Warcraft first."), error: true)
             return
         }
+        if managedVolumeRecord != nil, !managedVolumeActionReady {
+            mountManagedVolume(for: .fullDownload)
+            return
+        }
+        guard let selected else { updateButtons(); return }
         let token = InstallCancellation()
         installCancellation = token
         busy = true
@@ -793,13 +828,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let currentLocale = locale
         let backingVolume = managedDestination?.standardizedFileURL == selected.root.standardizedFileURL
             ? managedVolumeRecord?.imageURL.deletingLastPathComponent() : nil
-        let recorder = volumeDiagnostics
+        let managedRecord = managedVolumeRecord
         DispatchQueue.global(qos: .utility).async {
-            let helper = Self.volumeHelper(recorder: recorder)
             let result = Result {
-                if try helper.requiresManagedImage(at: selected.root) {
-                    throw LauncherFailure(L("Full data download needs APFS. Choose a new installation location on this drive; the launcher will create an APFS game image automatically. Your existing client is kept."))
-                }
                 try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token, backingVolume: backingVolume) { item in
                     DispatchQueue.main.async {
                         guard self.installCancellation === token, !token.isCancelled else { return }
@@ -812,6 +843,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     }
                 }
             }
+            let managedMountLost: Bool
+            if case .failure = result, let record = managedRecord {
+                managedMountLost = !Self.managedMountIsAvailable(record)
+            } else { managedMountLost = false }
             DispatchQueue.main.async {
                 self.busy = false
                 self.installCancellation = nil
@@ -824,15 +859,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.detail.stringValue = L("The full game data for the selected language is installed. Future server updates may require more downloads.")
                 case .failure(let error):
                     self.pausedFullDataRoot = selected.root
+                    self.badge.stringValue = L("FULL DATA DOWNLOAD PAUSED")
+                    let lostCurrentMount = managedMountLost && self.managedVolumeRecord == managedRecord
+                    if lostCurrentMount { self.markManagedVolumeUnavailable() }
                     if token.isCancelled {
                         self.log(L("Full data download paused. Downloaded parts are saved."))
                     } else {
                         self.diagnostics.record(.fullDownload, error: error)
                         self.log(error.localizedDescription, error: true)
                     }
-                    self.detail.stringValue = token.isCancelled
-                        ? L("Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.")
-                        : L("Downloaded parts are saved. Use Logs or Copy diagnostics for details, then resume with the same game language.")
+                    if !lostCurrentMount {
+                        self.detail.stringValue = token.isCancelled
+                            ? L("Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.")
+                            : L("Downloaded parts are saved. Use Logs or Copy diagnostics for details, then resume with the same game language.")
+                    }
+                    if self.gameProcess?.isRunning == true || self.game?.isTerminated == false || LauncherCore.gameIsRunning() {
+                        self.detail.stringValue += "\n" + L("Close all running copies of World of Warcraft first.")
+                    }
                 }
                 self.updateButtons()
             }
@@ -949,14 +992,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc private func copyDiagnostics() {
+        guard let record = managedVolumeRecord, !preparingVolume else {
+            copyDiagnosticsReport()
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            let mounted = Self.managedMountIsAvailable(record)
+            DispatchQueue.main.async {
+                guard self.managedVolumeRecord == record else { self.copyDiagnosticsReport(); return }
+                if !mounted, !self.busy { self.markManagedVolumeUnavailable() }
+                self.copyDiagnosticsReport(managedMountAvailable: mounted)
+            }
+        }
+    }
+
+    private func copyDiagnosticsReport(managedMountAvailable: Bool? = nil) {
         var report = diagnostics.report(launcherVersion: launcherVersion, gameVersion: selected?.version,
-                                        realmStatus: realmStatus.diagnosticsStatus, loginStatus: loginDiagnosticsStatus)
-        if let selected, let summary = FullDownloadTrace.summary(in: selected) {
+                                        realmStatus: realmStatus.diagnosticsStatus, loginStatus: loginDiagnosticsStatus,
+                                        launcherBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
+        let downloadSummary = selected.flatMap { FullDownloadTrace.summary(in: $0) }
+            ?? fullDownloadDiagnosticRoot.flatMap { FullDownloadTrace.summary(for: $0) }
+        if let summary = downloadSummary {
             report += "\n\n" + L("Last full data download:") + "\n" + summary
         }
         if let record = managedVolumeRecord {
             let imageAvailable = FileManager.default.fileExists(atPath: record.imageURL.path)
-            let availability = preparingVolume ? "Preparing" : (managedVolumeUnavailable ? "Unavailable" : "Available")
+            let available = managedMountAvailable ?? !managedVolumeUnavailable
+            let availability = preparingVolume ? "Preparing" : (available ? "Available" : "Unavailable")
             report += "\n\nManaged APFS game volume: " + availability
             report += "\nImage file: " + (imageAvailable ? "Available" : "Unavailable")
             report += "\nBacking drive: " + (FileManager.default.fileExists(atPath: record.backingDirectory.path) ? "Available" : "Unavailable")
@@ -1057,12 +1119,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if !busy {
                 let status = process.terminationStatus
                 log(status == 0 ? L("The game has exited.") : LF("The game exited with code %d. Open Logs to inspect GameLaunch.log.", status), error: status != 0)
-                badge.stringValue = L("READY TO PLAY")
+                badge.stringValue = idleGameBadge
                 updateButtons()
             }
             return
         }
-        if let game,game.isTerminated { self.game = nil; if !busy { log(L("The game has exited.")); badge.stringValue = L("READY TO PLAY"); updateButtons() } }
+        if let game,game.isTerminated { self.game = nil; if !busy { log(L("The game has exited.")); badge.stringValue = idleGameBadge; updateButtons() } }
+        // A separately launched WoW can block preload without being tracked in
+        // gameProcess. Refresh that restriction when it exits as well.
+        if !busy { updateButtons() }
     }
     @objc private func openFolder() {
         if let target = pendingInstallDestination { NSWorkspace.shared.open(CleanInstaller.stagingDirectory(for:target)) }
@@ -1070,13 +1135,43 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func openLogs() {
         if preparingVolume || (managedVolumeRecord != nil && selected == nil) {
-            if FileManager.default.fileExists(atPath: volumeDiagnostics.logURL.path) {
-                NSWorkspace.shared.activateFileViewerSelecting([volumeDiagnostics.logURL])
-            } else {
-                log(L("The volume operation log is not available yet. Use Copy diagnostics to share the current status."))
+            revealVolumeOperationLog()
+            return
+        }
+        if let record = managedVolumeRecord {
+            let expectedRoot = selected?.root
+            DispatchQueue.global(qos: .utility).async {
+                let mounted = Self.managedMountIsAvailable(record)
+                DispatchQueue.main.async {
+                    guard self.managedVolumeRecord == record, self.selected?.root == expectedRoot else { return }
+                    if mounted { self.openAvailableLogs() }
+                    else {
+                        if !self.busy { self.markManagedVolumeUnavailable() }
+                        self.revealVolumeOperationLog()
+                    }
+                }
             }
             return
         }
+        openAvailableLogs()
+    }
+
+    private func revealVolumeOperationLog() {
+        if !preparingVolume, let root = fullDownloadDiagnosticRoot {
+            let fullDownloadLog = FullDownloadTrace.logURL(for: root)
+            if FileManager.default.fileExists(atPath: fullDownloadLog.path) {
+                NSWorkspace.shared.activateFileViewerSelecting([fullDownloadLog])
+                return
+            }
+        }
+        if FileManager.default.fileExists(atPath: volumeDiagnostics.logURL.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([volumeDiagnostics.logURL])
+        } else {
+            log(L("The volume operation log is not available yet. Use Copy diagnostics to share the current status."))
+        }
+    }
+
+    private func openAvailableLogs() {
         if let target = pendingInstallDestination {
             let downloads = CleanInstaller.stagingDirectory(for:target).appendingPathComponent("downloads",isDirectory:true)
             let log = downloads.appendingPathComponent("download.log")
@@ -1086,12 +1181,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         guard let selected else { return }
-        try? FileManager.default.createDirectory(at:selected.logs,withIntermediateDirectories:true)
+        let persistentLog = FullDownloadTrace.logURL(for: selected.root)
+        if FileManager.default.fileExists(atPath: persistentLog.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([persistentLog])
+            return
+        }
         let fullDownloadLog = selected.logs.appendingPathComponent("full-download.log")
         if FileManager.default.fileExists(atPath: fullDownloadLog.path) {
             NSWorkspace.shared.activateFileViewerSelecting([fullDownloadLog])
-        } else {
+        } else if FileManager.default.fileExists(atPath: selected.logs.path) {
             NSWorkspace.shared.open(selected.logs)
+        } else if managedVolumeRecord != nil {
+            revealVolumeOperationLog()
+        } else {
+            log(L("No download log has been created yet."))
         }
     }
     @objc private func clearCache() {

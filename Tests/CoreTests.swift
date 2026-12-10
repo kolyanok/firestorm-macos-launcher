@@ -401,5 +401,22 @@ struct CoreTests {
         try expect(!report.contains("/Users/") && !report.contains("private@example.com"), "Diagnostics exclude error context")
         try expect(!report.contains("Game exited with code 1") && report.contains("Game exited with code 5"),
                    "Diagnostics retain only the five latest issues")
+        let underlying = NSError(domain: NSPOSIXErrorDomain, code: 5,
+                                 userInfo: [NSLocalizedDescriptionKey: "/Users/secret-user/secret-token"])
+        diagnostics.record(.fullDownload, error: NSError(domain: NSCocoaErrorDomain, code: 256,
+                            userInfo: [NSUnderlyingErrorKey: underlying, NSFilePathErrorKey: "/private/account@example.com"]))
+        let nested = diagnostics.report(launcherVersion: "1.1.16", gameVersion: nil,
+                                        realmStatus: .online, loginStatus: .reachable, launcherBuild: "23")
+        try expect(nested.contains("Cocoa 256 → POSIX 5"), "Diagnostics preserve the underlying device error code")
+        try expect(nested.contains("Launcher build: 23"), "Diagnostics distinguish preview build numbers")
+        try expect(!nested.contains("/Users/") && !nested.contains("secret-token") && !nested.contains("account@example.com"),
+                   "Underlying errors cannot leak descriptions or file paths")
+        var deep = NSError(domain: NSPOSIXErrorDomain, code: 99)
+        for code in 1...10 { deep = NSError(domain: NSCocoaErrorDomain, code: code, userInfo: [NSUnderlyingErrorKey: deep]) }
+        try expect(LauncherDiagnostics.safeErrorChain(deep).count == 4, "Error chains have a fixed traversal bound")
+        let invalidBuild = diagnostics.report(launcherVersion: "1.1.16", gameVersion: nil,
+                                             realmStatus: .online, loginStatus: .reachable, launcherBuild: "23\nprivate-token")
+        try expect(!invalidBuild.contains("Launcher build:") && !invalidBuild.contains("private-token"),
+                   "Build metadata cannot inject private summary text")
     }
 }
