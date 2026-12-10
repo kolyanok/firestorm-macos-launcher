@@ -115,18 +115,18 @@ final class FullClientDownloader {
     init(resources: URL = Bundle.main.resourceURL ?? Bundle.main.bundleURL) { self.resources = resources }
 
     func download(in game: GameInstallation, locale: String, cancellation: InstallCancellation,
-                  progress: @escaping (InstallProgress) -> Void) throws {
+                  backingVolume: URL? = nil, progress: @escaping (InstallProgress) -> Void) throws {
         _ = try GameInstallation.inspect(game.root)
         let lock = try LauncherCore().acquireLock(game.root)
         defer { LauncherCore.releaseLock(lock) }
         try requireStopped()
-        let trace = try FullDownloadTrace(in: game, locale: locale)
+        let trace = try FullDownloadTrace(in: game, locale: locale, backingVolume: backingVolume)
         if trace.previousRunWasInterrupted {
             progress(.init(message: L("The previous full download ended unexpectedly. Resuming saved data; diagnostic logging is active."),
                            completedBytes: 0, totalBytes: 0, bytesPerSecond: 0))
         }
         do {
-            try performDownload(in: game, locale: locale, cancellation: cancellation, trace: trace, progress: progress)
+            try performDownload(in: game, locale: locale, cancellation: cancellation, backingVolume: backingVolume, trace: trace, progress: progress)
             trace.finish("completed")
         } catch {
             trace.finish(cancellation.isCancelled ? "paused" : "failed", error: error)
@@ -135,7 +135,7 @@ final class FullClientDownloader {
     }
 
     private func performDownload(in game: GameInstallation, locale: String, cancellation: InstallCancellation,
-                                 trace: FullDownloadTrace, progress: @escaping (InstallProgress) -> Void) throws {
+                                 backingVolume: URL?, trace: FullDownloadTrace, progress: @escaping (InstallProgress) -> Void) throws {
         trace.phase("load_plan")
         let plan = try FullDownloadPlan.bundled(in: resources, locale: locale)
         trace.record("plan_loaded", fields: ["parts": String(plan.transfers.count), "bytes": String(plan.totalBytes),
@@ -188,8 +188,17 @@ final class FullClientDownloader {
         if !checkpoint.snapshotReady {
             trace.phase("prepare_snapshot")
             try cancellation.check()
-            guard let available = VolumeCapacity.availableBytes(at: root) else {
+            guard let virtualAvailable = VolumeCapacity.availableBytes(at: root) else {
                 throw LauncherFailure(L("Could not determine free space on the selected installation volume."))
+            }
+            var available = virtualAvailable
+            if let backingVolume {
+                guard let backingAvailable = VolumeCapacity.availableBytes(at: backingVolume) else {
+                    throw LauncherFailure(L("Could not determine free space on the selected installation volume."))
+                }
+                available = min(virtualAvailable, backingAvailable)
+                trace.record("image_backing_capacity", fields: ["volume_free_bytes": String(virtualAvailable),
+                             "backing_free_bytes": String(backingAvailable)])
             }
             guard available >= plan.requiredFreeBytes else {
                 throw LauncherFailure(LF("Full game data needs approximately %@ of additional free space.",

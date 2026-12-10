@@ -3,6 +3,10 @@ Client.zip
 *.app/
 *.zip
 *.dmg
+*.sparsebundle/
+*.sparsebundle.firestorm.json
+*.sparseimage
+*.asif
 *.pkg
 *.dylib
 *.exe

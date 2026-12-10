@@ -65,7 +65,21 @@ Free-space checks sample the selected installation volume using the ordinary ava
 
 Full data staging requires APFS file cloning. The launcher now reports an unsupported volume before beginning full staging. An external exFAT SSD can hold a writable APFS sparse bundle; mount it and choose a game folder inside the mounted APFS volume. The outer SSD does not need reformatting. The sparse bundle grows with stored data: both its virtual capacity and the actual free space on its backing SSD must accommodate the download.
 
-For the reported SSD with about 166 GiB free, a 160 GiB image can be created and mounted manually with macOS's built-in utility:
+### Automatic image setup
+
+Choose a new installation destination on the external drive and click **Install game**. On a volume without file cloning, the launcher creates `<destination name>.sparsebundle` beside the requested folder, mounts its APFS volume and installs into the returned mount point. The image has a 160 GiB virtual limit and grows with stored data. The original drive is not formatted. A pre-existing foreign image or game folder is never replaced.
+
+An ownership sidecar reserves a unique identity before image creation. A matching marker and volume UUID bind later mounts to this image. The launcher saves its managed-image record and pending installation state before downloading starter data. On restart it remounts that image before inspecting the selected client; a missing SSD preserves the record and presents **Retry volume**, rather than selecting a different client. Creation and attachment run off the main thread; Pause is disabled during filesystem preparation and becomes available for game-data downloads. Cancelling or failing leaves owned images and completed downloads available for recovery. No image is automatically detached or deleted.
+
+An unfinished reservation can retry creation if no image was ever created. A missing previously completed image is reported as missing and is never silently replaced with a blank one. Symlink paths, mismatched ownership, changed UUIDs, relative/root mount paths and ambiguous multi-volume outputs are rejected.
+
+Starter setup checks backing-drive free space. Full preload checks both virtual and backing capacities, and its diagnostic heartbeat records both. Keep the sparse bundle and its ownership sidecar at their saved location. Moving an existing exFAT client into an image is not automatic; choose a new installation destination to keep the original client in place.
+
+The injected-runner tests cover command arguments, APFS no-op, image ownership, mount parsing, cancellation, pending-creation recovery and disconnected drives. A live 512 MiB image creation attempt in the development sandbox returned `hdiutil: create failed - Device not configured`, so system-level image creation/attachment and external-SSD gameplay require a live app test outside that sandbox.
+
+### Manual fallback
+
+For the reported SSD with about 166 GiB free, a 160 GiB image can also be created and mounted manually with macOS's built-in utility:
 
 ```sh
 hdiutil create -size 160g -fs APFS -type SPARSEBUNDLE -volname FirestormGames -attach "/Volumes/Untitled/mid/FirestormGames.sparsebundle"

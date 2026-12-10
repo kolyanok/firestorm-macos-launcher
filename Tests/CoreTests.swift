@@ -160,6 +160,7 @@ struct CoreTests {
             assertions += try FullDownloadTests.run()
             assertions += try FullDownloadTraceTests.run()
             assertions += try VolumeCapacityTests.run()
+            assertions += try APFSGameVolumeTests.run()
             assertions += try NewsTests.run()
             assertions += try RealmFixesTests.run()
             assertions += try WowheadLinksTests.run()

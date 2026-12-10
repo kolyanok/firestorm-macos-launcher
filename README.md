@@ -14,7 +14,7 @@ This repository contains launcher and compatibility-patch source code, build met
 
 ## Download
 
-**Full data download testing:** [v1.1.16-preview.4](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.4) fixes false low-space errors on external volumes, growing temporary memory during long downloads, and adds persistent progress/resource diagnostics. This is a pre-release; automatic updates continue using stable releases.
+**Full data download testing:** [v1.1.16-preview.5](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16-preview.5) automatically creates and mounts an APFS game image when installing on exFAT, fixes false low-space errors and memory growth, and adds persistent diagnostics. This is a pre-release; automatic updates continue using stable releases.
 
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 
@@ -100,6 +100,8 @@ The progress bar shows bytes and transfer rate. **Pause** keeps converted archiv
 The official preload primarily covers shared world assets. Small macOS-specific or otherwise missing assets may still stream when the game runs. This does not guarantee a completely offline client.
 
 **Logs** reveals the full-download journal, and **Copy diagnostics** includes the last recorded phase, archive, memory and free-space measurements. Both remain available while downloading. If the launcher closes, reopen it and copy diagnostics before resuming; converted parts remain available for resume.
+
+**External exFAT SSD:** choose a new game folder with **Install location…**, then click **Install game**. The launcher creates a growing APFS sparse bundle beside that location, mounts it and installs inside it. Its virtual limit is 160 GiB; starting the image needs at least 3 GB of free space, and full preload also checks actual backing-drive capacity. The launcher remounts its image after restart and retains paused installation state. If the SSD is unplugged, reconnect it and click **Retry volume**. Existing folders and disk images are preserved.
 
 The manifests, container format, transactional storage and verification limits are described in [docs/full-data-download.md](docs/full-data-download.md).
 

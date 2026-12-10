@@ -43,7 +43,7 @@ enum FullDownloadTraceTests {
         }
 
         let active = try game("active")
-        let trace = try FullDownloadTrace(in: active, locale: "ruRU", heartbeatInterval: 0)
+        let trace = try FullDownloadTrace(in: active, locale: "ruRU", backingVolume: temporary, heartbeatInterval: 0)
         try expect(!trace.previousRunWasInterrupted, "first run does not report an interruption")
         let initial = try readState(active)
         try expect(UUID(uuidString: initial.session) != nil, "session identity is durable")
@@ -54,6 +54,7 @@ enum FullDownloadTraceTests {
         try expect(initial.residentBytes > 0 && initial.peakResidentBytes >= initial.residentBytes, "resident memory and peak are sampled")
         try expect(initial.physicalFootprintBytes > 0, "physical footprint is sampled")
         try expect(initial.freeBytes == -1 || initial.freeBytes >= 0, "free space is sampled or explicitly unavailable")
+        try expect(initial.backingFreeBytes != nil && initial.backingFreeBytes! >= -1, "the sparse image backing volume has its own durable capacity sample")
         trace.phase("archive_conversion", file: "/private/secret-account/game/part.003.cpatch", part: 3, parts: 140,
                     fields: ["attempt": "2", "private_path": "/private/secret-account/game"])
         trace.progress(1234, total: 9000, object: 7, objects: 80)
@@ -65,6 +66,7 @@ enum FullDownloadTraceTests {
         let activeSummary = FullDownloadTrace.summary(in: active) ?? ""
         try expect(activeSummary.contains("No completion recorded (active or interrupted)"), "an unfinished snapshot does not claim a specific termination cause")
         try expect(activeSummary.contains("Part: 3/140") && activeSummary.contains("Object: 7/80") && activeSummary.contains("Bytes: 1234/9000"), "shareable summary includes useful progress")
+        try expect(activeSummary.contains("Backing drive free disk space:") && !activeSummary.contains(temporary.path), "the image backing-capacity summary excludes its private location")
         try expect(!activeSummary.contains("secret-account") && !activeSummary.contains("/private/"), "summary excludes raw archive paths and local event details")
         trace.phase("publication")
         let publication = try readState(active)

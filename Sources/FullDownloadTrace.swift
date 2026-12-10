@@ -22,6 +22,7 @@ final class FullDownloadTrace: @unchecked Sendable {
         var peakResidentBytes: UInt64
         var physicalFootprintBytes: UInt64
         var freeBytes: Int64
+        var backingFreeBytes: Int64?
         var errorDomain: String?
         var errorCode: Int?
         var pid: Int32
@@ -34,6 +35,7 @@ final class FullDownloadTrace: @unchecked Sendable {
 
     let previousRunWasInterrupted: Bool
     private let root: URL
+    private let backingVolume: URL?
     private let logURL: URL
     private let stateURL: URL
     private let lock = NSLock()
@@ -43,8 +45,9 @@ final class FullDownloadTrace: @unchecked Sendable {
     private var descriptor: Int32
     private static let logLimit: off_t = 8 * 1024 * 1024
 
-    init(in game: GameInstallation, locale: String, heartbeatInterval: TimeInterval = 5) throws {
+    init(in game: GameInstallation, locale: String, backingVolume: URL? = nil, heartbeatInterval: TimeInterval = 5) throws {
         root = game.root
+        self.backingVolume = backingVolume
         logURL = game.logs.appendingPathComponent("full-download.log")
         stateURL = game.logs.appendingPathComponent("full-download-state.json")
         try LauncherCore.ensureMutablePath(game.logs, root: game.root)
@@ -146,6 +149,7 @@ final class FullDownloadTrace: @unchecked Sendable {
         state.physicalFootprintBytes = memory.footprint
         state.peakResidentBytes = max(state.peakResidentBytes, memory.resident)
         state.freeBytes = VolumeCapacity.availableBytes(at: root) ?? -1
+        state.backingFreeBytes = backingVolume.map { VolumeCapacity.availableBytes(at: $0) ?? -1 }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
@@ -199,6 +203,7 @@ final class FullDownloadTrace: @unchecked Sendable {
             "Memory: resident=\(state.residentBytes), peak=\(state.peakResidentBytes), footprint=\(state.physicalFootprintBytes) bytes",
             "Free disk space: \(state.freeBytes) bytes"
         ]
+        if let free = state.backingFreeBytes { lines.append("Backing drive free disk space: \(free) bytes") }
         if let file = state.file { lines.append("Archive: " + safeFile(file)) }
         if let part = state.part, let total = state.parts { lines.append("Part: \(part)/\(total)") }
         if let object = state.object, let total = state.objects { lines.append("Object: \(object)/\(total)") }

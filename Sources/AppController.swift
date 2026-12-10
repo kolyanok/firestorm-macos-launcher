@@ -82,6 +82,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var pause = NSButton(title: L("Pause"), target: nil, action: nil)
     private var installCancellation: InstallCancellation?
     private var pendingInstallDestination: URL?
+    private var managedVolumeRecord: APFSGameVolume.Record?
+    private var managedVolumeUnavailable = false
+    private var managedVolumeInvalid = false
+    private var preparingVolume = false
+    private var managedVolumeActionReady = false
+    private enum ManagedVolumeAction { case startup, install, verify, launch, fullDownload }
+    private static let managedVolumePreference = "ManagedAPFSGameVolume"
+    private static let managedPendingPreference = "ManagedAPFSInstallPending"
+    private static let managedDestinationPreference = "ManagedAPFSGameDestination"
     private var launchNoticeVisible = false
     private var diagnostics = LauncherDiagnostics()
     private var loginDiagnosticsStatus: LauncherDiagnostics.LoginStatus = .checking
@@ -124,13 +133,26 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         updates.preparationChanged = { [weak self] in self?.updateButtons() }
         buildWindow()
-        if let saved = UserDefaults.standard.string(forKey:"ClientRoot"), let found = try? GameInstallation.inspect(URL(fileURLWithPath:saved)) { selected = found }
-        if selected == nil { selected = LauncherCore.candidates().compactMap { try? GameInstallation.inspect($0) }.first }
+        let savedManagedVolume = UserDefaults.standard.data(forKey: Self.managedVolumePreference)
+        if let savedManagedVolume {
+            managedVolumeRecord = try? JSONDecoder().decode(APFSGameVolume.Record.self, from: savedManagedVolume)
+            managedVolumeUnavailable = true
+            managedVolumeInvalid = managedVolumeRecord == nil
+        } else {
+            if let saved = UserDefaults.standard.string(forKey:"ClientRoot"), let found = try? GameInstallation.inspect(URL(fileURLWithPath:saved)) { selected = found }
+            if selected == nil { selected = LauncherCore.candidates().compactMap { try? GameInstallation.inspect($0) }.first }
+        }
         displayPath()
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
-        verify()
+        if managedVolumeRecord != nil {
+            mountManagedVolume(for: .startup)
+        } else if savedManagedVolume != nil {
+            log(L("The saved APFS game volume information is invalid. Choose an existing client or a new installation location."), error: true)
+        } else {
+            verify()
+        }
         checkNetwork()
         updates.startAutomaticChecks()
         timer = Timer.scheduledTimer(withTimeInterval:3,repeats:true) { [weak self] _ in
@@ -382,10 +404,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func localeChanged() { UserDefaults.standard.set(locale,forKey:"GameLocale"); log(LF("Game language selected: %@.", language.titleOfSelectedItem ?? locale)) }
     private var installDestination:URL { UserDefaults.standard.string(forKey:"InstallDestination").map { URL(fileURLWithPath:$0,isDirectory:true) } ?? CleanInstaller.defaultDestination }
     private func displayPath() {
-        if let pendingInstallDestination { path.stringValue = LF("Install location: %@", pendingInstallDestination.path) }
+        if managedVolumeUnavailable, let record = managedVolumeRecord {
+            path.stringValue = LF("APFS game image: %@", record.imageURL.path)
+        } else if let pendingInstallDestination { path.stringValue = LF("Install location: %@", pendingInstallDestination.path) }
         else { path.stringValue = selected?.root.path ?? LF("Install location: %@", installDestination.path) }
         path.toolTip = path.stringValue
-        if pendingInstallDestination == nil {
+        if managedVolumeUnavailable {
+            detail.stringValue = L("Reconnect the external drive, then click Play or Verify to retry mounting the game image. Its saved installation is kept.")
+        } else if pendingInstallDestination == nil {
             detail.stringValue = selected.flatMap { coldStartNoticeIdentity(for:$0) } == nil ? Self.defaultHint : Self.coldStartHint
         }
     }
@@ -401,11 +427,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         language.isEnabled = controlsEnabled
         interfaceLanguage.isEnabled = controlsEnabled
         play.isEnabled = controlsEnabled
-        if pendingInstallDestination != nil { play.title = installCancellation == nil ? L("Resume install") : L("Installing…") }
+        if preparingVolume { play.title = L("Preparing volume…") }
+        else if managedVolumeUnavailable, managedVolumeRecord != nil { play.title = L("Retry volume") }
+        else if pendingInstallDestination != nil { play.title = installCancellation == nil ? L("Resume install") : L("Installing…") }
         else { play.title = selected == nil ? L("Install") : (gameProcess?.isRunning == true || game?.isTerminated == false ? L("Return to game") : L("Play")) }
         pause.isHidden = installCancellation == nil
-        pause.isEnabled = installCancellation.map { !$0.isCancelled } ?? false
-        pause.title = installCancellation?.isCancelled == true ? L("Pausing…") : L("Pause")
+        pause.isEnabled = !preparingVolume && (installCancellation.map { !$0.isCancelled } ?? false)
+        pause.title = preparingVolume ? L("Preparing volume…") : (installCancellation?.isCancelled == true ? L("Pausing…") : L("Pause"))
         if busy { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
         let trackedGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false
         addons.setInstallationAvailable(controlsEnabled && selected != nil && !trackedGameIsRunning)
@@ -507,7 +535,113 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
+    /// Keep the external image ownership record independently of its current
+    /// mount path. No image is detached or deleted when a selection changes.
+    private func persistManagedVolume(_ record: APFSGameVolume.Record, destination: URL? = nil, installationPending: Bool) {
+        managedVolumeRecord = record
+        if let data = try? JSONEncoder().encode(record) {
+            UserDefaults.standard.set(data, forKey: Self.managedVolumePreference)
+        }
+        UserDefaults.standard.set(installationPending, forKey: Self.managedPendingPreference)
+        if let destination {
+            UserDefaults.standard.set(destination.path, forKey: Self.managedDestinationPreference)
+            UserDefaults.standard.set(destination.path, forKey: "ClientRoot")
+        }
+    }
+
+    private func clearManagedVolumeSelection() {
+        managedVolumeRecord = nil
+        managedVolumeUnavailable = false
+        managedVolumeInvalid = false
+        for key in [Self.managedVolumePreference, Self.managedPendingPreference, Self.managedDestinationPreference] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
+    }
+
+    private var managedDestination: URL? {
+        UserDefaults.standard.string(forKey: Self.managedDestinationPreference).map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+
+    private func mountManagedVolume(for action: ManagedVolumeAction) {
+        guard !busy, !updates.isPreparing, let record = managedVolumeRecord else { return }
+        let token = InstallCancellation()
+        installCancellation = token
+        preparingVolume = true
+        busy = true
+        downloadBar.isHidden = true
+        badge.stringValue = L("PREPARING GAME VOLUME")
+        log(L("Mounting the APFS game image…"))
+        updateButtons()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try APFSGameVolume().remount(record, cancellation: token) { message in
+                    DispatchQueue.main.async { self.status.stringValue = message }
+                }
+            }
+            DispatchQueue.main.async {
+                self.preparingVolume = false
+                self.busy = false
+                self.installCancellation = nil
+                switch result {
+                case .success(let prepared):
+                    let wasPending = UserDefaults.standard.bool(forKey: Self.managedPendingPreference)
+                    self.persistManagedVolume(prepared.record ?? record, destination: prepared.destination, installationPending: wasPending)
+                    self.managedVolumeUnavailable = false
+                    if let found = try? GameInstallation.inspect(prepared.destination) {
+                        self.saveSelection(found)
+                        self.badge.stringValue = L("READY TO PLAY")
+                    } else if wasPending {
+                        self.selected = nil
+                        self.pendingInstallDestination = prepared.destination
+                        self.displayPath()
+                        self.badge.stringValue = L("INSTALL PAUSED")
+                        self.log(L("The APFS game image is ready. Click Resume install to continue."))
+                    } else {
+                        self.selected = nil
+                        self.pendingInstallDestination = nil
+                        self.badge.stringValue = L("SETUP REQUIRED")
+                        self.displayPath()
+                        self.log(L("The APFS game image is mounted, but its game client could not be found. Choose an existing client or a new installation location."), error: true)
+                        self.updateButtons()
+                        return
+                    }
+                    self.updateButtons()
+                    self.managedVolumeActionReady = true
+                    defer { self.managedVolumeActionReady = false }
+                    switch action {
+                    case .startup: if self.selected != nil { self.verify() }
+                    case .install:
+                        if self.selected != nil { self.verify() }
+                        else { self.installGame() }
+                    case .verify:
+                        if self.selected != nil { self.verify() }
+                        else { self.log(L("The APFS game image is ready. Click Resume install to continue.")) }
+                    case .launch: self.launch()
+                    case .fullDownload: self.downloadFullData()
+                    }
+                case .failure(let error):
+                    self.managedVolumeUnavailable = true
+                    self.selected = nil
+                    self.badge.stringValue = L("GAME VOLUME UNAVAILABLE")
+                    self.diagnostics.record(.selectClient, error: error)
+                    self.displayPath()
+                    self.log(error.localizedDescription, error: true)
+                    self.updateButtons()
+                }
+            }
+        }
+    }
+
     private func saveSelection(_ game: GameInstallation) {
+        if managedVolumeInvalid { clearManagedVolumeSelection() }
+        if managedVolumeRecord != nil {
+            if managedDestination?.standardizedFileURL == game.root.standardizedFileURL {
+                UserDefaults.standard.set(false, forKey: Self.managedPendingPreference)
+                managedVolumeUnavailable = false
+            } else {
+                clearManagedVolumeSelection()
+            }
+        }
         pendingInstallDestination = nil
         if selected?.root != game.root { addons.clearOperationNotice() }
         selected = game
@@ -519,9 +653,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard !busy, !updates.isPreparing else { return }
         let panel = NSSavePanel(); panel.title = L("Install Firestorm Midnight"); panel.nameFieldStringValue = "Firestorm Midnight"; panel.canCreateDirectories = true
         panel.directoryURL = installDestination.deletingLastPathComponent()
-        panel.message = L("Choose a new folder. The macOS client is included and starter Data downloads directly from Firestorm.")
+        panel.message = L("Choose a new folder. The macOS client is included. On drives that need it, the launcher creates an APFS game image automatically.")
         panel.beginSheetModal(for:window) { response in
             guard response == .OK, let url = panel.url else { return }
+            self.clearManagedVolumeSelection()
+            self.selected = nil
+            UserDefaults.standard.removeObject(forKey: "ClientRoot")
             UserDefaults.standard.set(url.path,forKey:"InstallDestination")
             self.pendingInstallDestination = nil
             self.displayPath(); self.updateButtons(); self.log(LF("Install location: %@. Click Install game to begin.", url.path))
@@ -529,33 +666,70 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func installGame() {
         guard !busy, !updates.isPreparing else { return }
+        guard !managedVolumeInvalid else {
+            log(L("The saved APFS game volume information is invalid. Choose an existing client or a new installation location."), error: true)
+            return
+        }
+        if managedVolumeRecord != nil, !managedVolumeActionReady {
+            mountManagedVolume(for: .install)
+            return
+        }
         let target = pendingInstallDestination ?? installDestination
         if FileManager.default.fileExists(atPath:target.path) {
             if let existing = try? GameInstallation.inspect(target) { saveSelection(existing); verify() }
             else { log(L("The install location already exists. Choose a new folder with Install location…"),error:true) }
             return
         }
+        selected = nil
+        UserDefaults.standard.removeObject(forKey: "ClientRoot")
+        refreshInstalledAddons()
         pendingInstallDestination = target
         displayPath()
         let token = InstallCancellation(); installCancellation = token
-        busy = true; downloadBar.isHidden = false; downloadBar.doubleValue = 0; updateButtons()
-        badge.stringValue = L("INSTALLING")
-        log(L("Installing the bundled macOS client and downloading starter Data from Firestorm…"))
+        preparingVolume = true
+        busy = true; downloadBar.isHidden = true; downloadBar.doubleValue = 0; updateButtons()
+        badge.stringValue = L("PREPARING GAME VOLUME")
+        log(L("Preparing the game installation volume…"))
         let currentLocale = locale
         let installer = CleanInstaller(core:core)
         DispatchQueue.global(qos:.userInitiated).async {
-            let result = Result { try installer.install(to:target,locale:currentLocale,cancellation:token) { item in
-                DispatchQueue.main.async {
-                    guard self.installCancellation === token, !token.isCancelled else { return }
-                    self.status.stringValue = item.message
-                    self.downloadBar.doubleValue = item.fraction
-                    let size = ByteCountFormatter.string(fromByteCount:item.completedBytes,countStyle:.file)
-                    let total = ByteCountFormatter.string(fromByteCount:item.totalBytes,countStyle:.file)
-                    let speed = item.bytesPerSecond > 0 ? " · " + ByteCountFormatter.string(fromByteCount:Int64(item.bytesPerSecond),countStyle:.file) + L("/s") : ""
-                    self.detail.stringValue = LF("%@ / %@%@ · Downloads resume if interrupted.", size, total, speed)
+            let result = Result {
+                let prepared = try APFSGameVolume().prepareInstallation(at: target, cancellation: token, progress: { message in
+                    DispatchQueue.main.async { self.status.stringValue = message }
+                }, recordCreated: { record in
+                    // Persist ownership before hdiutil creates any image and
+                    // preserve every updated record if the process is stopped.
+                    DispatchQueue.main.sync {
+                        self.persistManagedVolume(record, installationPending: true)
+                    }
+                })
+                DispatchQueue.main.sync {
+                    if let record = prepared.record {
+                        self.persistManagedVolume(record, destination: prepared.destination, installationPending: true)
+                        self.managedVolumeUnavailable = false
+                    }
+                    self.pendingInstallDestination = prepared.destination
+                    self.preparingVolume = false
+                    self.downloadBar.isHidden = false
+                    self.badge.stringValue = L("INSTALLING")
+                    self.displayPath()
+                    self.updateButtons()
+                    self.log(L("Installing the bundled macOS client and downloading starter Data from Firestorm…"))
                 }
-            } }
+                return try installer.install(to: prepared.destination, locale: currentLocale, cancellation: token) { item in
+                    DispatchQueue.main.async {
+                        guard self.installCancellation === token, !token.isCancelled else { return }
+                        self.status.stringValue = item.message
+                        self.downloadBar.doubleValue = item.fraction
+                        let size = ByteCountFormatter.string(fromByteCount:item.completedBytes,countStyle:.file)
+                        let total = ByteCountFormatter.string(fromByteCount:item.totalBytes,countStyle:.file)
+                        let speed = item.bytesPerSecond > 0 ? " · " + ByteCountFormatter.string(fromByteCount:Int64(item.bytesPerSecond),countStyle:.file) + L("/s") : ""
+                        self.detail.stringValue = LF("%@ / %@%@ · Downloads resume if interrupted.", size, total, speed)
+                    }
+                }
+            }
             DispatchQueue.main.async {
+                self.preparingVolume = false
                 self.busy = false; self.installCancellation = nil; self.downloadBar.isHidden = true
                 switch result {
                 case .success(let installed):self.saveSelection(installed); self.badge.stringValue = L("READY TO PLAY"); self.log(L("Installed. Click Play to start Firestorm.")); self.detail.stringValue = Self.coldStartHint
@@ -571,6 +745,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func downloadFullData() {
         guard !busy, !updates.isPreparing, window.attachedSheet == nil, let selected else { return }
+        if managedVolumeRecord != nil, !managedVolumeActionReady {
+            mountManagedVolume(for: .fullDownload)
+            return
+        }
         guard gameProcess?.isRunning != true, game?.isTerminated != false, !LauncherCore.gameIsRunning() else {
             log(L("Close all running copies of World of Warcraft first."), error: true)
             return
@@ -585,9 +763,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         detail.stringValue = L("This optional download can be large. Keep World of Warcraft closed until it finishes, or pause to continue later.")
         updateButtons()
         let currentLocale = locale
+        let backingVolume = managedDestination?.standardizedFileURL == selected.root.standardizedFileURL
+            ? managedVolumeRecord?.imageURL.deletingLastPathComponent() : nil
         DispatchQueue.global(qos: .utility).async {
             let result = Result {
-                try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token) { item in
+                if try APFSGameVolume().requiresManagedImage(at: selected.root) {
+                    throw LauncherFailure(L("Full data download needs APFS. Choose a new installation location on this drive; the launcher will create an APFS game image automatically. Your existing client is kept."))
+                }
+                try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token, backingVolume: backingVolume) { item in
                     DispatchQueue.main.async {
                         guard self.installCancellation === token, !token.isCancelled else { return }
                         self.status.stringValue = item.message
@@ -627,7 +810,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func pauseInstall() {
-        guard let token = installCancellation, !token.isCancelled else { return }
+        guard !preparingVolume, let token = installCancellation, !token.isCancelled else { return }
         token.cancel()
         pause.isEnabled = false
         pause.title = L("Pausing…")
@@ -663,6 +846,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc private func verify() {
+        if managedVolumeRecord != nil, !managedVolumeActionReady {
+            mountManagedVolume(for: .verify)
+            return
+        }
         guard let selected else { updateButtons(); return }
         log(L("Verifying game client and launcher files…"))
         var patched = false
@@ -719,6 +906,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 try self.core.trashClient(selected, confirmed: target)
                 return L("Game client moved to the Trash.")
             }, then: {
+                self.clearManagedVolumeSelection()
                 self.selected = nil
                 self.addons.clearOperationNotice()
                 self.refreshInstalledAddons()
@@ -736,6 +924,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let selected, let summary = FullDownloadTrace.summary(in: selected) {
             report += "\n\n" + L("Last full data download:") + "\n" + summary
         }
+        if let record = managedVolumeRecord {
+            let imageAvailable = FileManager.default.fileExists(atPath: record.imageURL.path)
+            let availability = preparingVolume ? "Preparing" : (managedVolumeUnavailable ? "Unavailable" : "Available")
+            report += "\n\nManaged APFS game volume: " + availability
+            report += "\nImage file: " + (imageAvailable ? "Available" : "Unavailable")
+        }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if pasteboard.setString(report, forType: .string) {
@@ -746,6 +940,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
     @objc private func launch() {
         guard !busy, !updates.isPreparing, !launchNoticeVisible else { return }
+        if managedVolumeRecord != nil, !managedVolumeActionReady {
+            mountManagedVolume(for: .launch)
+            return
+        }
         if pendingInstallDestination != nil { installGame(); return }
         guard let selected else { installGame(); return }
         if let process = gameProcess, process.isRunning,
