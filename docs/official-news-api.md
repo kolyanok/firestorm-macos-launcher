@@ -57,12 +57,33 @@ Translations are objects or arrays of `{ "Locale": 0, "Value": "text" }`. A resp
 
 Article URLs use `https://firestorm-servers.com/{en|ru}/news/{ID}`. Images use `https://firestorm-servers.com/assets/img/news/{filename}`. Filenames must not be accepted as arbitrary URLs or filesystem paths.
 
-The original homepage requests 30 items and retains category 1 entries that are not hidden. Its news query has a 30-minute freshness period. The original application also has reserved-news methods; reserved/pinned articles are not necessarily present in `GetLauncherLastNews`. This launcher displays the latest-news feed, not a copy of the original reserved-news carousel.
+The original homepage requests 30 items and retains category 1 entries that are not hidden. Its news query has a 30-minute freshness period. This list is separate from the original launcher's featured promotional carousel. Reserved-news and reserved-fixes methods are not the source of that carousel.
+
+## Featured announcements
+
+Static inspection of the current official **2.0.49** installer confirmed a second, independent query: native `get_featured_promos` calls **`GetLauncherFeaturedPromo`** with the numeric locale ID. The official installer downloaded from `https://firestorm-servers.com/download/launcher` has SHA-256 `8b5808632b8d94837fc253ef845c3e73eaed2b35480cb9869da57796b4d936f3`. It was extracted and inspected without executing its programs.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "GetLauncherFeaturedPromo",
+  "params": ["APPLICATION_IDENTIFIER", 4],
+  "id": 1
+}
+```
+
+The successful response contains `result.Promos`, an ordered array of localized records. Older responses can use the singular `result.Promo`. An explicitly empty array means there are no announcements; it must not resurrect a legacy singular record. `Title`, `Eyebrow`, `Desc` and `CtaLabel` are already translated strings, not the multilingual fields used by ordinary news. Cache these responses separately for English and Russian.
+
+Images use `https://firestorm-servers.com/assets/img/promo/{Picture}` (singular `promo`), with `PictureMobile` as an optional fallback. `CtaLink` is an official relative route such as `news/post/633` or `points/index`. The macOS launcher validates the destination, applies the selected language and uses the existing localized `/news/{ID}` article URL. Unexpected external destinations, schemes and path traversal are rejected while keeping readable announcement text.
+
+The live English and Russian responses include the first Midnight season announcement pointing to article **633**, which is absent from `GetLauncherLastNews`. The same response may also contain shop promotions. Do not filter it by article category, reorder it by guessed dates or require the ordinary news list to contain a matching article.
+
+The native macOS carousel appears above the three ordinary cards, rotates every ten seconds while visible, and provides previous/next controls. Hovering or keyboard focus pauses automatic rotation, as does the system's Reduce Motion preference. The two feeds load independently, so an unavailable announcement endpoint does not discard ordinary news.
 
 ## macOS behavior
 
-- Native cards show three articles, with localized dates and thumbnails.
-- The in-memory response cache can supply either interface language without downloading the same multilingual payload again.
+- Native cards show three articles, with localized dates and thumbnails, below a separate featured-announcement carousel.
+- The ordinary news cache can supply either interface language from its multilingual payload; featured announcements have separate per-language caches.
 - Refresh invalidates the cache. Visible windows refresh automatically every 30 minutes.
 - Requests are asynchronous, time-limited, and separate from game preparation, downloads and login.
 - API responses are capped at 8 MiB. Thumbnail transfers are capped at 4 MiB and decoded at reduced resolution off the main thread.

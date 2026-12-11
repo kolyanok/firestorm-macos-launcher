@@ -6,6 +6,8 @@ An independent native launcher for **Firestorm Midnight / Silvermoon**, targetin
 > After extracting the ZIP, drag **Firestorm Launcher.app** to **Applications** in Finder, then open it from there.
 > Keep `World of Warcraft.app` inside `_midnight_` in your game folder so WoW can find its `Data` folder.
 >
+> Version **1.1.17** adds Firestorm's featured announcements above the ordinary news cards, including announcements omitted from the latest-news feed. The carousel supports English/Russian, previous/next controls and automatic rotation that pauses on hover.
+>
 > Version **1.1.16** adds optional full game-data downloads with pause/resume, parallel verification and persistent diagnostics. External drives can use an automatically created APFS game image. **Remove client…** also removes that image and its launcher metadata, and accepts changed game files.
 >
 > Version **1.1.15** adds the **Add-ons** tab for Midnight. Search Firestorm's catalog, install complete packages, see which add-ons are installed, and move their folders to the Trash from the launcher.
@@ -16,7 +18,7 @@ This repository contains launcher and compatibility-patch source code, build met
 
 ## Download
 
-**Current release:** [v1.1.16](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.16) includes full game-data downloads, external-drive setup, reconnectable paused downloads, parallel archive verification, persistent diagnostics and complete managed-image removal. Stable automatic updates offer this release to older launcher versions.
+**Current release:** [v1.1.17](https://github.com/kolyanok/firestorm-macos-launcher/releases/tag/v1.1.17) adds Firestorm’s featured announcements, including the first Midnight season announcement, above the ordinary news cards. It retains full game-data downloads, external-drive setup, parallel verification and managed-image removal from 1.1.16. Stable automatic updates offer this release to older launcher versions.
 
 **[Download the latest Firestorm Launcher for Intel & Apple Silicon](https://github.com/kolyanok/firestorm-macos-launcher/releases/latest)**
 
@@ -41,7 +43,7 @@ Use the same manual replacement if you installed the **1.1.15 preview**. The pre
 - Universal 2 support for Intel and Apple Silicon, including their matching game compatibility patches.
 - Launches WoW from its installation directory so it can locate the adjacent game data after a browser download.
 - Native macOS interface in English and Russian, with automatic system-language selection and a saved interface-language preference. Game text and voice language have their own selector.
-- Official Firestorm news from the original launcher's API, with thumbnails, dates, English/Russian titles, and browser links. News follows the interface language, refreshes every 30 minutes while the launcher is visible, and can be refreshed manually. The Play button and installation status remain visible while browsing.
+- Official Firestorm news and featured announcements from the original launcher's APIs, with thumbnails, dates, English/Russian text, and browser links. Announcements appear above the three latest-news cards, with previous/next controls. News follows the interface language, refreshes every 30 minutes while the launcher is visible, and can be refreshed manually. The Play button and installation status remain visible while browsing.
 - Latest Midnight fixes in English/Russian, with bold section headings and class names, readable paragraphs and lists, a scrollable full-text panel, and a link to the complete changelog. Fixes refresh every five minutes while visible.
 - Clickable Wowhead references inside fixes, preserving the original localized destinations. Links are highlighted and open in the default browser.
 - Automatic checks for stable GitHub releases at startup and every six hours, with a manual check and an update-and-restart action. Updates replace only the launcher application; installed games and their settings stay in place.
