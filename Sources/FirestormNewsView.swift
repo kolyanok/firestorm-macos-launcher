@@ -6,12 +6,24 @@ import ImageIO
 @MainActor
 final class FirestormNewsView: NSView {
     private let service = FirestormNewsService()
+    private let promoService = FirestormPromoService()
     private let heading = NSTextField(labelWithString: "")
     private let refresh = NSButton()
     private let allNews = NSButton()
     private let message = NSTextField(wrappingLabelWithString: "")
     private let spinner = NSProgressIndicator()
     private let cards = NSStackView()
+    private let featured = NSStackView()
+    private let promoNavigation = NSStackView()
+    private let previousPromo = NSButton()
+    private let nextPromo = NSButton()
+    private let promoPage = NSTextField(labelWithString: "")
+    private var promoCard: FirestormPromoCard?
+    private var promos: [FirestormPromoItem] = []
+    private var promoIndex = 0
+    private var promoRequest: URLSessionDataTask?
+    private var promosLoading = false
+    private var promosFailed = false
     private var cardsHeight: NSLayoutConstraint!
     private var items: [FirestormNewsItem] = []
     private var request: URLSessionDataTask?
@@ -20,8 +32,10 @@ final class FirestormNewsView: NSView {
     private var currentLanguage = "en"
     private var loading = false
     private var failed = false
-    private var lastRequestAt = Date.distantPast
+    private var lastNewsRequestAt = Date.distantPast
+    private var lastPromoRequestAt: [String: Date] = [:]
     private var refreshTimer: Timer?
+    private var carouselTimer: Timer?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -39,9 +53,28 @@ final class FirestormNewsView: NSView {
         message.textColor = .secondaryLabelColor
         message.maximumNumberOfLines = 2
 
+        previousPromo.title = "‹"
+        previousPromo.target = self
+        previousPromo.action = #selector(showPreviousPromo)
+        nextPromo.title = "›"
+        nextPromo.target = self
+        nextPromo.action = #selector(showNextPromo)
+        for button in [previousPromo, nextPromo] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+        }
+        promoPage.font = .monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        promoPage.textColor = .secondaryLabelColor
+        promoNavigation.orientation = .horizontal
+        promoNavigation.alignment = .centerY
+        promoNavigation.spacing = 4
+        [previousPromo, promoPage, nextPromo].forEach { promoNavigation.addArrangedSubview($0) }
+        featured.orientation = .vertical
+        featured.alignment = .leading
+
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let header = NSStackView(views: [heading, spacer, spinner, refresh, allNews])
+        let header = NSStackView(views: [heading, spacer, promoNavigation, spinner, refresh, allNews])
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 8
@@ -51,7 +84,7 @@ final class FirestormNewsView: NSView {
         cards.alignment = .top
         cards.distribution = .fillEqually
         cards.spacing = 10
-        let stack = NSStackView(views: [header, message, cards])
+        let stack = NSStackView(views: [header, message, featured, cards])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -65,6 +98,7 @@ final class FirestormNewsView: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor),
             message.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            featured.widthAnchor.constraint(equalTo: stack.widthAnchor),
             cards.widthAnchor.constraint(equalTo: stack.widthAnchor),
             cardsHeight,
         ])
@@ -74,19 +108,30 @@ final class FirestormNewsView: NSView {
         // after a manual refresh, without waking a hidden launcher to fetch.
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.window?.isVisible == true, !self.loading,
-                      Date().timeIntervalSince(self.lastRequestAt) >= 30 * 60 else { return }
+                guard let self, self.window?.isVisible == true, !self.loading, !self.promosLoading else { return }
+                let earliest = min(self.lastNewsRequestAt, self.lastPromoRequestAt[self.currentLanguage] ?? .distantPast)
+                guard Date().timeIntervalSince(earliest) >= 30 * 60 else { return }
                 self.reload(language: self.currentLanguage, force: true)
+            }
+        }
+        carouselTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.window?.isVisible == true, self.promos.count > 1,
+                      self.promoCard?.isHovered != true,
+                      !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+                if let responder = self.window?.firstResponder as? NSView,
+                   responder.isDescendant(of: self.featured) || responder.isDescendant(of: self.promoNavigation) { return }
+                self.advancePromo(by: 1)
             }
         }
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    deinit { refreshTimer?.invalidate() }
+    deinit { refreshTimer?.invalidate(); carouselTimer?.invalidate() }
 
     func reload(language: String, force: Bool = false) {
         currentLanguage = language == "ru" ? "ru" : "en"
-        if force { service.invalidateCache() }
+        if force { service.invalidateCache(); promoService.invalidateCache() }
         if !force && attemptedLanguage == currentLanguage {
             render()
             return
@@ -95,10 +140,14 @@ final class FirestormNewsView: NSView {
         let generation = requestID
         request?.cancel()
         request = nil
-        if attemptedLanguage != currentLanguage { items.removeAll() }
+        promoRequest?.cancel()
+        promoRequest = nil
+        if attemptedLanguage != currentLanguage { items.removeAll(); promos.removeAll(); promoIndex = 0 }
         attemptedLanguage = currentLanguage
         failed = false
         loading = true
+        promosLoading = true
+        promosFailed = false
         render()
         let requestedAt = Date()
         request = service.load(language: currentLanguage) { [weak self] result in
@@ -116,25 +165,46 @@ final class FirestormNewsView: NSView {
                 self.render()
             }
         }
+        promoRequest = promoService.load(language: currentLanguage) { [weak self] result in
+            Task { @MainActor [weak self] in
+                guard let self, self.requestID == generation else { return }
+                self.promoRequest = nil
+                self.promosLoading = false
+                switch result {
+                case .success(let promos):
+                    self.promos = promos
+                    self.promoIndex = 0
+                    self.promosFailed = false
+                    self.carouselTimer?.fireDate = Date().addingTimeInterval(10)
+                case .failure:
+                    self.promosFailed = true
+                }
+                self.render()
+            }
+        }
         // A locale-only decode may reuse the service's cached response. Keep
         // the age of that response rather than delaying the next real refresh.
-        if request != nil { lastRequestAt = requestedAt }
+        if request != nil { lastNewsRequestAt = requestedAt }
+        if promoRequest != nil { lastPromoRequestAt[currentLanguage] = requestedAt }
     }
 
     private func render() {
         heading.stringValue = L("Firestorm news")
         refresh.title = L("Refresh")
         refresh.setAccessibilityLabel(L("Refresh news"))
-        refresh.isEnabled = !loading
+        refresh.isEnabled = !loading && !promosLoading
         allNews.title = L("All news ↗")
-        if loading {
+        if loading || promosLoading {
             spinner.startAnimation(nil)
             message.stringValue = L("Loading Firestorm news…")
         } else {
             spinner.stopAnimation(nil)
-            message.stringValue = failed ? L("News could not be loaded. Try Refresh or open the Firestorm website.") : L("No news is available yet.")
+            message.stringValue = failed || promosFailed
+                ? L("Some Firestorm news could not be loaded. Try Refresh or open the Firestorm website.")
+                : L("No news is available yet.")
         }
-        message.isHidden = !loading && !failed && !items.isEmpty
+        message.isHidden = !loading && !promosLoading && !failed && !promosFailed && (!items.isEmpty || !promos.isEmpty)
+        renderFeatured()
         for card in cards.arrangedSubviews {
             cards.removeArrangedSubview(card)
             card.removeFromSuperview()
@@ -148,12 +218,125 @@ final class FirestormNewsView: NSView {
         cardsHeight.isActive = !items.isEmpty
     }
 
+    private func renderFeatured() {
+        previousPromo.setAccessibilityLabel(L("Previous announcement"))
+        nextPromo.setAccessibilityLabel(L("Next announcement"))
+        promoNavigation.isHidden = promos.count < 2
+        featured.isHidden = promos.isEmpty
+        for view in featured.arrangedSubviews {
+            featured.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+        promoCard = nil
+        guard !promos.isEmpty else { return }
+        promoIndex = max(0, min(promoIndex, promos.count - 1))
+        promoPage.stringValue = "\(promoIndex + 1) / \(promos.count)"
+        let card = FirestormPromoCard(item: promos[promoIndex])
+        featured.addArrangedSubview(card)
+        NSLayoutConstraint.activate([
+            card.widthAnchor.constraint(equalTo: featured.widthAnchor),
+            card.heightAnchor.constraint(equalToConstant: 176),
+        ])
+        promoCard = card
+    }
+
+    private func advancePromo(by offset: Int) {
+        guard promos.count > 1 else { return }
+        promoIndex = (promoIndex + offset + promos.count) % promos.count
+        renderFeatured()
+    }
+
+    @objc private func showPreviousPromo() {
+        advancePromo(by: -1)
+        carouselTimer?.fireDate = Date().addingTimeInterval(10)
+    }
+
+    @objc private func showNextPromo() {
+        advancePromo(by: 1)
+        carouselTimer?.fireDate = Date().addingTimeInterval(10)
+    }
+
     @objc private func refreshNews() { reload(language: currentLanguage, force: true) }
 
     @objc private func openAllNews() {
         if let url = URL(string: "https://firestorm-servers.com/\(currentLanguage)/news") {
             NSWorkspace.shared.open(url)
         }
+    }
+}
+
+@MainActor
+private final class FirestormPromoCard: NSView {
+    private let item: FirestormPromoItem
+    private var hoverArea: NSTrackingArea?
+    private(set) var isHovered = false
+
+    init(item: FirestormPromoItem) {
+        self.item = item
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor(calibratedRed: 0.09, green: 0.106, blue: 0.14, alpha: 1).cgColor
+        layer?.cornerRadius = 10
+        let image = FirestormNewsImageView(url: item.imageURL)
+        let eyebrow = NSTextField(labelWithString: item.eyebrow ?? "")
+        eyebrow.font = .systemFont(ofSize: 10, weight: .bold)
+        eyebrow.textColor = .systemOrange
+        eyebrow.isHidden = item.eyebrow?.isEmpty != false
+        let title = NSTextField(wrappingLabelWithString: item.title)
+        title.font = .systemFont(ofSize: 16, weight: .semibold)
+        title.maximumNumberOfLines = 2
+        title.cell?.truncatesLastVisibleLine = true
+        title.toolTip = item.title
+        let summary = NSTextField(wrappingLabelWithString: item.summary ?? "")
+        summary.font = .systemFont(ofSize: 11)
+        summary.textColor = .secondaryLabelColor
+        summary.maximumNumberOfLines = 2
+        summary.cell?.truncatesLastVisibleLine = true
+        summary.isHidden = item.summary?.isEmpty != false
+        summary.toolTip = item.summary
+        let read = NSButton(title: item.actionTitle ?? L("Read article ↗"), target: self, action: #selector(openAnnouncement))
+        read.bezelStyle = .rounded
+        read.controlSize = .small
+        read.contentTintColor = .systemOrange
+        read.isHidden = item.actionURL == nil
+        read.toolTip = item.actionURL?.absoluteString
+        read.setAccessibilityLabel("\(read.title): \(item.title)")
+        let text = NSStackView(views: [eyebrow, title, summary, read])
+        text.orientation = .vertical
+        text.alignment = .leading
+        text.spacing = 7
+        let content = NSStackView(views: [image, text])
+        content.orientation = .horizontal
+        content.alignment = .centerY
+        content.spacing = 16
+        addSubview(content)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            content.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            image.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 0.43),
+            image.heightAnchor.constraint(equalTo: content.heightAnchor),
+            title.widthAnchor.constraint(equalTo: text.widthAnchor),
+            summary.widthAnchor.constraint(equalTo: text.widthAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { isHovered = true }
+    override func mouseExited(with event: NSEvent) { isHovered = false }
+    @objc private func openAnnouncement() {
+        if let url = item.actionURL { NSWorkspace.shared.open(url) }
     }
 }
 
