@@ -1,6 +1,49 @@
 import AppKit
 import ImageIO
 
+private struct NewsCardRenderState: Equatable {
+    let language: String
+    let items: [Item]
+
+    struct Item: Equatable {
+        let id: String
+        let title: String
+        let imageURL: URL?
+        let articleURL: URL
+        let publishedAt: Date?
+
+        init(_ item: FirestormNewsItem) {
+            id = item.id
+            title = item.title
+            imageURL = item.imageURL
+            articleURL = item.articleURL
+            publishedAt = item.publishedAt
+        }
+    }
+}
+
+private struct PromoCardRenderState: Equatable {
+    let language: String
+    let id: String
+    let title: String
+    let eyebrow: String?
+    let summary: String?
+    let imageURL: URL?
+    let actionTitle: String?
+    let actionURL: URL?
+
+    init(_ item: FirestormPromoItem, language: String) {
+        self.language = language
+        id = item.id
+        title = item.title
+        eyebrow = item.eyebrow
+        summary = item.summary
+        imageURL = item.imageURL
+        actionTitle = item.actionTitle
+        actionURL = item.actionURL
+    }
+}
+
 /// Official Firestorm articles are displayed as native controls. Article HTML is
 /// never executed in the launcher; links open in the user's default browser.
 @MainActor
@@ -19,6 +62,8 @@ final class FirestormNewsView: NSView {
     private let nextPromo = NSButton()
     private let promoPage = NSTextField(labelWithString: "")
     private var promoCard: FirestormPromoCard?
+    private var renderedNews: NewsCardRenderState?
+    private var renderedPromo: PromoCardRenderState?
     private var promos: [FirestormPromoItem] = []
     private var promoIndex = 0
     private var promoRequest: URLSessionDataTask?
@@ -39,13 +84,15 @@ final class FirestormNewsView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        heading.font = .systemFont(ofSize: 16, weight: .semibold)
         refresh.target = self
         refresh.action = #selector(refreshNews)
         refresh.bezelStyle = .rounded
+        refresh.controlSize = .small
         allNews.target = self
         allNews.action = #selector(openAllNews)
         allNews.bezelStyle = .rounded
+        allNews.controlSize = .small
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.isDisplayedWhenStopped = false
@@ -108,7 +155,7 @@ final class FirestormNewsView: NSView {
         // after a manual refresh, without waking a hidden launcher to fetch.
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.window?.isVisible == true, !self.loading, !self.promosLoading else { return }
+                guard let self, self.isOnscreen, !self.loading, !self.promosLoading else { return }
                 let earliest = min(self.lastNewsRequestAt, self.lastPromoRequestAt[self.currentLanguage] ?? .distantPast)
                 guard Date().timeIntervalSince(earliest) >= 30 * 60 else { return }
                 self.reload(language: self.currentLanguage, force: true)
@@ -116,7 +163,7 @@ final class FirestormNewsView: NSView {
         }
         carouselTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.window?.isVisible == true, self.promos.count > 1,
+                guard let self, self.isOnscreen, self.promos.count > 1,
                       self.promoCard?.isHovered != true,
                       !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
                 if let responder = self.window?.firstResponder as? NSView,
@@ -128,6 +175,10 @@ final class FirestormNewsView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
     deinit { refreshTimer?.invalidate(); carouselTimer?.invalidate() }
+
+    private var isOnscreen: Bool {
+        window?.isVisible == true && !isHiddenOrHasHiddenAncestor && !visibleRect.isEmpty
+    }
 
     func reload(language: String, force: Bool = false) {
         currentLanguage = language == "ru" ? "ru" : "en"
@@ -172,8 +223,9 @@ final class FirestormNewsView: NSView {
                 self.promosLoading = false
                 switch result {
                 case .success(let promos):
+                    let previousID = self.promos.indices.contains(self.promoIndex) ? self.promos[self.promoIndex].id : nil
                     self.promos = promos
-                    self.promoIndex = 0
+                    self.promoIndex = previousID.flatMap { id in promos.firstIndex(where: { $0.id == id }) } ?? 0
                     self.promosFailed = false
                     self.carouselTimer?.fireDate = Date().addingTimeInterval(10)
                 case .failure:
@@ -191,6 +243,7 @@ final class FirestormNewsView: NSView {
     private func render() {
         heading.stringValue = L("Firestorm news")
         refresh.title = L("Refresh")
+        refresh.toolTip = L("Refresh news")
         refresh.setAccessibilityLabel(L("Refresh news"))
         refresh.isEnabled = !loading && !promosLoading
         allNews.title = L("All news ↗")
@@ -203,8 +256,18 @@ final class FirestormNewsView: NSView {
                 ? L("Some Firestorm news could not be loaded. Try Refresh or open the Firestorm website.")
                 : L("No news is available yet.")
         }
-        message.isHidden = !loading && !promosLoading && !failed && !promosFailed && (!items.isEmpty || !promos.isEmpty)
+        let hasContent = !items.isEmpty || !promos.isEmpty
+        // A background refresh needs only the small spinner. Retaining the
+        // existing content avoids moving the page while either feed finishes.
+        message.isHidden = hasContent && ((loading || promosLoading) || (!failed && !promosFailed))
         renderFeatured()
+        renderNewsCards()
+    }
+
+    private func renderNewsCards() {
+        let state = NewsCardRenderState(language: currentLanguage, items: items.map(NewsCardRenderState.Item.init))
+        guard state != renderedNews else { return }
+        renderedNews = state
         for card in cards.arrangedSubviews {
             cards.removeArrangedSubview(card)
             card.removeFromSuperview()
@@ -223,14 +286,26 @@ final class FirestormNewsView: NSView {
         nextPromo.setAccessibilityLabel(L("Next announcement"))
         promoNavigation.isHidden = promos.count < 2
         featured.isHidden = promos.isEmpty
+        guard !promos.isEmpty else {
+            guard promoCard != nil else { return }
+            for view in featured.arrangedSubviews {
+                featured.removeArrangedSubview(view)
+                view.removeFromSuperview()
+            }
+            promoCard = nil
+            renderedPromo = nil
+            return
+        }
+        promoIndex = max(0, min(promoIndex, promos.count - 1))
+        promoPage.stringValue = "\(promoIndex + 1) / \(promos.count)"
+        let state = PromoCardRenderState(promos[promoIndex], language: currentLanguage)
+        guard state != renderedPromo else { return }
+        renderedPromo = state
         for view in featured.arrangedSubviews {
             featured.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
         promoCard = nil
-        guard !promos.isEmpty else { return }
-        promoIndex = max(0, min(promoIndex, promos.count - 1))
-        promoPage.stringValue = "\(promoIndex + 1) / \(promos.count)"
         let card = FirestormPromoCard(item: promos[promoIndex])
         featured.addArrangedSubview(card)
         NSLayoutConstraint.activate([

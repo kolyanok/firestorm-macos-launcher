@@ -14,40 +14,17 @@ final class Surface: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-final class HeroView: NSView {
-    override func draw(_ dirtyRect: NSRect) {
-        NSGradient(colors: [NSColor(calibratedRed: 0.14, green: 0.19, blue: 0.28, alpha: 1),
-                            NSColor(calibratedRed: 0.07, green: 0.09, blue: 0.15, alpha: 1)])?.draw(in: bounds, angle: 25)
-        let w = bounds.width, h = bounds.height
-        for i in 0..<8 {
-            let r = CGFloat(36 + i * 19)
-            NSColor(calibratedRed: 0.98, green: 0.51, blue: 0.17, alpha: 0.018).setFill()
-            NSBezierPath(ovalIn: NSRect(x: w - 132 - r, y: h * 0.53 - r, width: r * 2, height: r * 2)).fill()
-        }
-        let mountain = NSBezierPath()
-        mountain.move(to: NSPoint(x: w * 0.44, y: 0))
-        for p in [NSPoint(x:w*0.62,y:h*0.43),NSPoint(x:w*0.69,y:h*0.3),NSPoint(x:w*0.78,y:h*0.7),NSPoint(x:w*0.92,y:h*0.19),NSPoint(x:w,y:h*0.36),NSPoint(x:w,y:0)] { mountain.line(to:p) }
-        mountain.close()
-        NSColor(calibratedRed:0.06,green:0.075,blue:0.12,alpha:0.9).setFill()
-        mountain.fill()
-        let mark = NSImage(systemSymbolName: "flame.fill", accessibilityDescription: nil)
-        mark?.isTemplate = false
-        if let mark {
-            let rect = NSRect(x:w-178,y:52,width:88,height:113)
-            mark.draw(in:rect,from:.zero,operation:.sourceOver,fraction:0.24)
-        }
-    }
-}
-
 private final class LauncherScrollDocument: NSView {
     override var isFlipped: Bool { true }
 }
 
 @MainActor
-final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private enum Pane: Int {
         case game
         case addons
+        case news
+        case help
     }
 
     private var window: NSWindow!
@@ -67,6 +44,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let addonInstaller = FirestormAddonInstaller()
     private var activePane: Pane = .game
     private var gamePane: NSScrollView?
+    private var newsPane: NSScrollView?
+    private var helpPane: NSScrollView?
+    private let help = LauncherHelpView(frame: .zero)
+    private var navigationButtons: [NSButton] = []
+    private var pageTitle = NSTextField(labelWithString: "Midnight")
+    private var clientOptions = NSButton()
+    private var fullDataPanel: NSView?
+    private var fullDataSummary = NSTextField(wrappingLabelWithString: "")
+    private var dataStatus = NSTextField(labelWithString: "")
+    private var guidanceState: LauncherGuidance.InstallationState?
+    private var guidanceRoot: URL?
+    private var guidanceLocale: String?
+    private var guidanceRequest = UUID()
+    private var offeredFullDataThisSession = Set<String>()
+    private var pendingGuidanceOffer = false
     private var addonInventoryRequest = UUID()
     private var path = NSTextField(wrappingLabelWithString: L("Choose an existing game folder containing Data and _midnight_."))
     private var status = NSTextField(wrappingLabelWithString: L("Install the game or choose an existing client to begin."))
@@ -96,10 +88,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var diagnostics = LauncherDiagnostics()
     private var loginDiagnosticsStatus: LauncherDiagnostics.LoginStatus = .checking
     private static var coldStartHint: String { L("First launch after a starter install may take around 10 minutes, or longer on slow connections. WoW may bounce in the Dock with no window while more data downloads. Please wait.") }
-    private static var defaultHint: String { L("The macOS client is included. Install downloads ~297 MB of starter data from Firestorm; more world assets stream while you play. Use Download full game data to preload them.") }
+    private static var defaultHint: String { L("The starter download is about 297 MB. You can download the full game data before playing.") }
     private var play = NSButton(title: L("Play"), target: nil, action: nil)
     private var mutationButtons: [NSButton] = []
-    private var removeClientButton: NSButton?
     private var fullDataButton: NSButton?
     private var pausedFullDataRoot: URL?
     private let localeIDs = ["ruRU", "enUS", "enGB", "deDE", "frFR", "esES"]
@@ -196,19 +187,37 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSLayoutConstraint.activate([v.leadingAnchor.constraint(equalTo:parent.leadingAnchor,constant:insets),v.trailingAnchor.constraint(equalTo:parent.trailingAnchor,constant:-insets),v.topAnchor.constraint(equalTo:parent.topAnchor,constant:insets),v.bottomAnchor.constraint(equalTo:parent.bottomAnchor,constant:-insets)])
     }
 
+    private func makeScrollPane(_ body: NSStackView) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        let document = LauncherScrollDocument()
+        scroll.documentView = document
+        document.addSubview(body)
+        document.translatesAutoresizingMaskIntoConstraints = false
+        body.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            body.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+            body.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+            body.topAnchor.constraint(equalTo: document.topAnchor),
+            body.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+        ])
+        return scroll
+    }
+
     private func buildWindow() {
         if window == nil {
-            window = NSWindow(contentRect:NSRect(x:0,y:0,width:1050,height:740),styleMask:[.titled,.closable,.miniaturizable],backing:.buffered,defer:false)
+            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 720),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.minSize = NSSize(width: 920, height: 650)
         }
         mutationButtons.removeAll()
-        news.removeFromSuperview()
-        realmStatus.removeFromSuperview()
-        fixes.removeFromSuperview()
-        updates.removeFromSuperview()
-        addons.removeFromSuperview()
-        // Fresh controls let AppKit recreate intrinsic sizing and wrapping constraints.
-        // Installation, download and running-game state live on the controller.
-        path = NSTextField(wrappingLabelWithString: L("Choose an existing game folder containing Data and _midnight_."))
+        navigationButtons.removeAll()
+        [news, realmStatus, fixes, updates, addons, help].forEach { $0.removeFromSuperview() }
+        path = NSTextField(wrappingLabelWithString: "")
         status = NSTextField(wrappingLabelWithString: L("Install the game or choose an existing client to begin."))
         network = NSTextField(labelWithString: L("●  Checking login endpoint…"))
         badge = NSTextField(labelWithString: L("NO GAME SELECTED"))
@@ -219,152 +228,237 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         downloadBar = NSProgressIndicator()
         pause = NSButton(title: L("Pause"), target: nil, action: nil)
         play = NSButton(title: L("Play"), target: nil, action: nil)
+        dataStatus = NSTextField(labelWithString: "")
+        fullDataSummary = NSTextField(wrappingLabelWithString: "")
         window.title = "Firestorm Launcher"
-        window.appearance = NSAppearance(named:.darkAqua)
+        window.appearance = NSAppearance(named: .darkAqua)
         window.delegate = self
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = NSColor(calibratedRed:0.055,green:0.067,blue:0.09,alpha:1)
-        let content = NSView(); window.contentView = content
-        let sidebar = Surface(NSColor(calibratedRed:0.075,green:0.086,blue:0.11,alpha:1))
-        sidebar.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(sidebar)
-        NSLayoutConstraint.activate([sidebar.leadingAnchor.constraint(equalTo:content.leadingAnchor),sidebar.topAnchor.constraint(equalTo:content.topAnchor),sidebar.bottomAnchor.constraint(equalTo:content.bottomAnchor),sidebar.widthAnchor.constraint(equalToConstant:225)])
-        let flame = label("♨",size:40,weight:.bold,color:amber)
-        let brand = label("FIRESTORM",size:18,weight:.heavy)
-        let edition = label(LF("MACOS LAUNCHER  /  %@", launcherVersion),size:10,weight:.semibold,color:muted)
-        let gameTab = Surface(NSColor(calibratedRed:0.19,green:0.15,blue:0.13,alpha:1),radius:9)
-        let tabText = column([label("WORLD OF WARCRAFT",size:9,weight:.bold,color:amber),label("Midnight",size:18,weight:.semibold)],spacing:5)
-        pin(tabText,in:gameTab,insets:14)
-        let links = column([button(L("Install game"),#selector(installGame)),button(L("Install location…"),#selector(chooseInstallLocation)),button(L("Firestorm website ↗"),#selector(openSite)),button(L("About launcher"),#selector(about))],spacing:10)
-        interfaceLanguage.removeAllItems()
+        window.backgroundColor = NSColor(calibratedRed: 0.055, green: 0.067, blue: 0.09, alpha: 1)
+        let content = NSView()
+        window.contentView = content
+        let sidebar = Surface(NSColor(calibratedRed: 0.075, green: 0.086, blue: 0.11, alpha: 1))
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(sidebar)
+        NSLayoutConstraint.activate([
+            sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: 190),
+        ])
+        let brand = label("Firestorm", size: 21, weight: .bold)
+        let edition = label("macOS · \(launcherVersion)", size: 11, color: muted)
+        let brandStack = column([brand, edition], spacing: 5)
+        let navigationTitles = [L("Game"), L("Add-ons"), L("News"), L("Help")]
+        let symbols = ["play.rectangle", "puzzlepiece.extension", "newspaper", "questionmark.circle"]
+        for index in navigationTitles.indices {
+            let navigation = NSButton(title: navigationTitles[index], target: self, action: #selector(changePane(_:)))
+            navigation.tag = index
+            navigation.image = NSImage(systemSymbolName: symbols[index], accessibilityDescription: nil)
+            navigation.imagePosition = .imageLeading
+            navigation.alignment = .left
+            navigation.isBordered = false
+            navigation.font = .systemFont(ofSize: 13, weight: .medium)
+            navigation.wantsLayer = true
+            navigation.layer?.cornerRadius = 8
+            navigation.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            navigationButtons.append(navigation)
+        }
+        let navigation = column(navigationButtons, spacing: 5)
+        let sideTop = column([brandStack, navigation], spacing: 24)
+        sidebar.addSubview(sideTop)
+        sideTop.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            sideTop.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
+            sideTop.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -18),
+            sideTop.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 22),
+            navigation.widthAnchor.constraint(equalTo: sideTop.widthAnchor),
+        ])
+        navigationButtons.forEach { $0.widthAnchor.constraint(equalTo: navigation.widthAnchor).isActive = true }
         interfaceLanguage.addItems(withTitles: [L("Automatic"), "English", "Русский"])
+        interfaceLanguage.menu?.autoenablesItems = false
         let savedInterfaceLanguage = UserDefaults.standard.string(forKey: "LauncherLanguage") ?? "auto"
         interfaceLanguage.selectItem(at: interfaceLanguageIDs.firstIndex(of: savedInterfaceLanguage) ?? 0)
         interfaceLanguage.target = self
         interfaceLanguage.action = #selector(interfaceLanguageChanged)
         interfaceLanguage.setAccessibilityLabel(L("Interface language"))
-        let interfacePreferences = column([label(L("Interface language"), size:12, color:muted), interfaceLanguage], spacing:6)
-        let side = column([flame,brand,edition,label(L("LIBRARY"),size:10,weight:.bold,color:muted),gameTab,realmStatus,links,interfacePreferences],spacing:14)
-        side.setCustomSpacing(30,after:edition)
-        sidebar.addSubview(side); side.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([side.leadingAnchor.constraint(equalTo:sidebar.leadingAnchor,constant:20),side.trailingAnchor.constraint(equalTo:sidebar.trailingAnchor,constant:-18),side.topAnchor.constraint(equalTo:sidebar.topAnchor,constant:30),gameTab.widthAnchor.constraint(equalTo:side.widthAnchor),realmStatus.widthAnchor.constraint(equalTo:side.widthAnchor)])
-        let foot = label(L("Intel & Apple Silicon · macOS 14+\nCommunity launcher"),size:10,color:muted)
-        sidebar.addSubview(foot); foot.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([foot.leadingAnchor.constraint(equalTo:sidebar.leadingAnchor,constant:20),foot.bottomAnchor.constraint(equalTo:sidebar.bottomAnchor,constant:-22)])
-
-        let hero = HeroView(); hero.wantsLayer = true; hero.layer?.cornerRadius = 14; hero.layer?.masksToBounds = true
-        let heroText = column([label("WORLD OF WARCRAFT",size:11,weight:.bold,color:amber),label("MIDNIGHT",size:46,weight:.heavy),label(L("Your journey to Silvermoon"),size:16,color:.secondaryLabelColor),label(L("12.0.7.68974  ·  Native macOS client"),size:11,color:muted)],spacing:8)
-        hero.addSubview(heroText); heroText.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([hero.heightAnchor.constraint(equalToConstant:140),heroText.leadingAnchor.constraint(equalTo:hero.leadingAnchor,constant:26),heroText.centerYAnchor.constraint(equalTo:hero.centerYAnchor)])
-        network.font = .systemFont(ofSize:11); network.textColor = muted
-        badge.font = .systemFont(ofSize:10,weight:.bold); badge.textColor = amber
-        let clientCard = Surface(NSColor(calibratedRed:0.09,green:0.106,blue:0.14,alpha:1),radius:12)
-        path.font = .systemFont(ofSize:11); path.textColor = muted; path.isSelectable = true; path.maximumNumberOfLines = 2; path.lineBreakMode = .byTruncatingMiddle
-        let choose = button(L("Locate game…"),#selector(choose))
-        let finder = button(L("Show folder"),#selector(openFolder))
-        let check = button(L("Verify"),#selector(verify))
-        let remove = button(L("Remove client…"), #selector(removeClient))
-        removeClientButton = remove
-        let fullData = button(L("Download full game data"), #selector(downloadFullData))
-        fullDataButton = fullData
-        let cardStack = column([row([label(L("Game client"),size:15,weight:.semibold),badge],spacing:18),path,row([choose,check,finder]),row([fullData,remove])],spacing:12)
-        pin(cardStack,in:clientCard,insets:18)
-        language.removeAllItems()
-        language.addItems(withTitles:[L("Russian"), L("English (US)"), L("English (UK)"), L("German"), L("French"), L("Spanish")])
-        let savedLocale = UserDefaults.standard.string(forKey:"GameLocale") ?? "enUS"
-        language.selectItem(at:localeIDs.firstIndex(of:savedLocale) ?? 0)
-        language.target = self; language.action = #selector(localeChanged)
-        let actions = row([button(L("Repair client"),#selector(repair)),button(L("Create separate copy…"),#selector(clone)),button(L("Restore backup"),#selector(restore))])
-        let logsButton = button(L("Logs"), #selector(openLogs))
-        mutationButtons.removeAll { $0 === logsButton }
-        let prefs = row([label(L("Game language"),size:12,color:muted),language,logsButton,button(L("Reset cache"),#selector(clearCache))],spacing:12)
-        let diagnosticsButton = button(L("Copy diagnostics"), #selector(copyDiagnostics))
-        mutationButtons.removeAll { $0 === diagnosticsButton }
-        status.font = .systemFont(ofSize:13,weight:.medium); status.isSelectable = true; status.maximumNumberOfLines = 3
-        detail.font = .systemFont(ofSize:10); detail.textColor = muted; detail.maximumNumberOfLines = 2
-        detail.stringValue = Self.defaultHint
-        progress.style = .spinning; progress.controlSize = .small; progress.isDisplayedWhenStopped = false
-        downloadBar.style = .bar; downloadBar.isIndeterminate = false; downloadBar.minValue = 0; downloadBar.maxValue = 1; downloadBar.isHidden = true
-        pause.title = L("Pause")
-        pause.target = self; pause.action = #selector(pauseInstall); pause.bezelStyle = .rounded; pause.isHidden = true
-        play.target = self; play.action = #selector(launch); play.bezelStyle = .rounded; play.controlSize = .large; play.bezelColor = amber; play.contentTintColor = .black; play.font = .systemFont(ofSize:18,weight:.bold); play.keyEquivalent = "\r"
-        let bottom = row([progress,play,pause],spacing:12)
-        // Browsing news can extend the page without moving Play or installation
-        // progress offscreen. The document remains top-aligned on small displays.
-        let main = column([row([label(L("GAMES  /  MIDNIGHT"),size:11,weight:.bold,color:muted),network],spacing:34),updates,hero,news,clientCard,actions,prefs,diagnosticsButton,fixes],spacing:12)
-        main.detachesHiddenViews = true
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.borderType = .noBorder
-        let document = LauncherScrollDocument()
-        scroll.documentView = document
-        document.addSubview(main)
-        document.translatesAutoresizingMaskIntoConstraints = false
-        main.translatesAutoresizingMaskIntoConstraints = false
-        let navigation = NSSegmentedControl(labels: [L("Game"), L("Add-ons")], trackingMode: .selectOne,
-                                            target: self, action: #selector(changePane(_:)))
-        navigation.selectedSegment = activePane.rawValue
-        navigation.translatesAutoresizingMaskIntoConstraints = false
-        navigation.setAccessibilityLabel(L("Launcher section"))
-        let pane = NSView()
-        pane.translatesAutoresizingMaskIntoConstraints = false
-        pin(scroll, in: pane)
-        pin(addons, in: pane)
-        gamePane = scroll
-        let footer = column([status,detail,downloadBar,bottom],spacing:8)
-        content.addSubview(navigation)
-        content.addSubview(pane)
-        content.addSubview(footer); footer.translatesAutoresizingMaskIntoConstraints = false
+        let interfacePreferences = column([label(L("Interface language"), size: 10, color: muted), interfaceLanguage], spacing: 5)
+        let aboutButton = NSButton(title: L("About launcher"), target: self, action: #selector(about))
+        aboutButton.isBordered = false
+        aboutButton.font = .systemFont(ofSize: 11)
+        aboutButton.contentTintColor = muted
+        let sideBottom = column([realmStatus, interfacePreferences, aboutButton], spacing: 14)
+        sidebar.addSubview(sideBottom)
+        sideBottom.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            pane.leadingAnchor.constraint(equalTo:sidebar.trailingAnchor,constant:28),
-            pane.trailingAnchor.constraint(equalTo:content.trailingAnchor,constant:-28),
-            navigation.leadingAnchor.constraint(equalTo:pane.leadingAnchor),
-            navigation.topAnchor.constraint(equalTo:content.topAnchor,constant:25),
-            pane.topAnchor.constraint(equalTo:navigation.bottomAnchor,constant:12),
-            pane.bottomAnchor.constraint(equalTo:footer.topAnchor,constant:-16),
-            footer.leadingAnchor.constraint(equalTo:pane.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo:pane.trailingAnchor),
-            footer.bottomAnchor.constraint(equalTo:content.bottomAnchor,constant:-22),
-            document.widthAnchor.constraint(equalTo:scroll.contentView.widthAnchor),
-            main.leadingAnchor.constraint(equalTo:document.leadingAnchor),
-            main.trailingAnchor.constraint(equalTo:document.trailingAnchor),
-            main.topAnchor.constraint(equalTo:document.topAnchor),
-            main.bottomAnchor.constraint(equalTo:document.bottomAnchor),
-            hero.widthAnchor.constraint(equalTo:main.widthAnchor),
-            updates.widthAnchor.constraint(equalTo:main.widthAnchor),
-            news.widthAnchor.constraint(equalTo:main.widthAnchor),
-            fixes.widthAnchor.constraint(equalTo:main.widthAnchor),
-            clientCard.widthAnchor.constraint(equalTo:main.widthAnchor),
-            path.widthAnchor.constraint(equalTo:cardStack.widthAnchor),
-            status.widthAnchor.constraint(equalTo:footer.widthAnchor),
-            detail.widthAnchor.constraint(equalTo:footer.widthAnchor),
-            downloadBar.widthAnchor.constraint(equalTo:footer.widthAnchor),
-            play.widthAnchor.constraint(equalToConstant:188),
-            play.heightAnchor.constraint(equalToConstant:44),
+            sideBottom.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
+            sideBottom.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -18),
+            sideBottom.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor, constant: -18),
+            sideBottom.topAnchor.constraint(greaterThanOrEqualTo: sideTop.bottomAnchor, constant: 16),
+            realmStatus.widthAnchor.constraint(equalTo: sideBottom.widthAnchor),
+            interfaceLanguage.widthAnchor.constraint(equalTo: sideBottom.widthAnchor),
         ])
-        news.reload(language: LauncherLocalization.language)
+
+        pageTitle = label("Midnight", size: 26, weight: .bold)
+        clientOptions = NSButton(title: L("Manage…"), target: self, action: #selector(showClientOptions(_:)))
+        clientOptions.bezelStyle = .rounded
+        clientOptions.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: nil)
+        clientOptions.imagePosition = .imageLeading
+        clientOptions.setAccessibilityLabel(L("Game and launcher options"))
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let header = row([pageTitle, headerSpacer, clientOptions])
+        network.font = .systemFont(ofSize: 11)
+        network.textColor = muted
+        badge.font = .systemFont(ofSize: 10, weight: .semibold)
+        badge.textColor = amber
+        path.font = .systemFont(ofSize: 11)
+        path.textColor = muted
+        path.isSelectable = true
+        path.maximumNumberOfLines = 2
+        path.lineBreakMode = .byTruncatingMiddle
+        dataStatus.font = .systemFont(ofSize: 11)
+        dataStatus.textColor = muted
+        let choose = button(L("Locate game…"), #selector(choose))
+        let location = button(L("Install location…"), #selector(chooseInstallLocation))
+        language.addItems(withTitles: [L("Russian"), L("English (US)"), L("English (UK)"), L("German"), L("French"), L("Spanish")])
+        language.menu?.autoenablesItems = false
+        let savedLocale = UserDefaults.standard.string(forKey: "GameLocale") ?? "enUS"
+        language.selectItem(at: localeIDs.firstIndex(of: savedLocale) ?? 0)
+        language.target = self
+        language.action = #selector(localeChanged)
+        language.setAccessibilityLabel(L("Game language"))
+        let clientCard = Surface(NSColor(calibratedRed: 0.09, green: 0.106, blue: 0.14, alpha: 1), radius: 12)
+        let cardStack = column([
+            row([label(L("Game client"), size: 14, weight: .semibold), badge], spacing: 16),
+            path, dataStatus,
+            row([label(L("Game language"), size: 11, color: muted), language], spacing: 12),
+            row([choose, location]),
+        ], spacing: 11)
+        pin(cardStack, in: clientCard, insets: 18)
+        let fullPanel = Surface(NSColor(calibratedRed: 0.09, green: 0.106, blue: 0.14, alpha: 1), radius: 12)
+        fullDataPanel = fullPanel
+        let fullData = NSButton(title: L("Download full game data"), target: self, action: #selector(downloadFullData))
+        fullData.bezelStyle = .rounded
+        fullData.controlSize = .regular
+        fullDataButton = fullData
+        fullDataSummary.font = .systemFont(ofSize: 11)
+        fullDataSummary.textColor = muted
+        fullDataSummary.maximumNumberOfLines = 3
+        let fullStack = column([label(L("Download before playing"), size: 14, weight: .semibold), fullDataSummary, fullData], spacing: 8)
+        pin(fullStack, in: fullPanel, insets: 18)
+        let signInTip = NSTextField(wrappingLabelWithString: L("Sign-in tip: type your password manually in World of Warcraft. Pasted passwords may be read incorrectly."))
+        signInTip.font = .systemFont(ofSize: 11)
+        signInTip.textColor = muted
+        signInTip.maximumNumberOfLines = 3
+        let main = column([updates, network, clientCard, fullPanel, signInTip], spacing: 16)
+        main.detachesHiddenViews = true
+        let gameScroll = makeScrollPane(main)
+        let newsBody = column([news, fixes], spacing: 24)
+        let newsScroll = makeScrollPane(newsBody)
+        help.openLogs = { [weak self] in self?.openLogs() }
+        help.copyDiagnostics = { [weak self] in self?.copyDiagnostics() }
+        help.reportIssue = { [weak self] in self?.reportIssue() }
+        help.refreshLocalization()
+        let helpBody = column([help], spacing: 0)
+        let helpScroll = makeScrollPane(helpBody)
+        gamePane = gameScroll
+        newsPane = newsScroll
+        helpPane = helpScroll
+        let pane = NSView()
+        pin(gameScroll, in: pane)
+        pin(addons, in: pane)
+        pin(newsScroll, in: pane)
+        pin(helpScroll, in: pane)
+        status.font = .systemFont(ofSize: 12, weight: .medium)
+        status.isSelectable = true
+        status.maximumNumberOfLines = 2
+        detail.font = .systemFont(ofSize: 10)
+        detail.textColor = muted
+        detail.maximumNumberOfLines = 2
+        detail.stringValue = Self.defaultHint
+        progress.style = .spinning
+        progress.controlSize = .small
+        progress.isDisplayedWhenStopped = false
+        downloadBar.style = .bar
+        downloadBar.isIndeterminate = false
+        downloadBar.minValue = 0
+        downloadBar.maxValue = 1
+        downloadBar.isHidden = true
+        pause.target = self
+        pause.action = #selector(pauseInstall)
+        pause.bezelStyle = .rounded
+        pause.isHidden = true
+        play.target = self
+        play.action = #selector(launch)
+        play.bezelStyle = .rounded
+        play.controlSize = .large
+        play.bezelColor = amber
+        play.contentTintColor = .black
+        play.font = .systemFont(ofSize: 16, weight: .bold)
+        let bottom = row([progress, play, pause], spacing: 12)
+        let footer = column([status, detail, downloadBar, bottom], spacing: 7)
+        [header, pane, footer].forEach { content.addSubview($0); $0.translatesAutoresizingMaskIntoConstraints = false }
+        NSLayoutConstraint.activate([
+            header.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: 26),
+            header.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -26),
+            header.topAnchor.constraint(equalTo: content.topAnchor, constant: 25),
+            pane.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+            pane.trailingAnchor.constraint(equalTo: header.trailingAnchor),
+            pane.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 22),
+            pane.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -18),
+            footer.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
+            updates.widthAnchor.constraint(equalTo: main.widthAnchor),
+            clientCard.widthAnchor.constraint(equalTo: main.widthAnchor),
+            fullPanel.widthAnchor.constraint(equalTo: main.widthAnchor),
+            fullDataSummary.widthAnchor.constraint(equalTo: fullStack.widthAnchor),
+            signInTip.widthAnchor.constraint(equalTo: main.widthAnchor),
+            path.widthAnchor.constraint(equalTo: cardStack.widthAnchor),
+            news.widthAnchor.constraint(equalTo: newsBody.widthAnchor),
+            fixes.widthAnchor.constraint(equalTo: newsBody.widthAnchor),
+            help.widthAnchor.constraint(equalTo: helpBody.widthAnchor),
+            status.widthAnchor.constraint(equalTo: footer.widthAnchor),
+            detail.widthAnchor.constraint(equalTo: footer.widthAnchor),
+            downloadBar.widthAnchor.constraint(equalTo: footer.widthAnchor),
+            play.widthAnchor.constraint(equalToConstant: 180),
+            play.heightAnchor.constraint(equalToConstant: 40),
+        ])
         realmStatus.reload(language: LauncherLocalization.language)
-        fixes.reload(language: LauncherLocalization.language)
         updates.refreshLocalization()
         addons.refreshLocalization()
         displayPane()
+        displayPath()
         updateButtons()
     }
 
-    @objc private func changePane(_ sender: NSSegmentedControl) {
-        guard let pane = Pane(rawValue: sender.selectedSegment) else { return }
+    @objc private func changePane(_ sender: NSButton) {
+        guard let pane = Pane(rawValue: sender.tag) else { return }
         activePane = pane
         displayPane()
     }
 
     private func displayPane() {
-        let showsAddons = activePane == .addons
-        gamePane?.isHidden = showsAddons
-        addons.isHidden = !showsAddons
-        play.keyEquivalent = showsAddons ? "" : "\r"
-        if showsAddons { addons.loadIfNeeded() }
+        gamePane?.isHidden = activePane != .game
+        addons.isHidden = activePane != .addons
+        newsPane?.isHidden = activePane != .news
+        helpPane?.isHidden = activePane != .help
+        let titles = ["Midnight", L("Add-ons"), L("News"), L("Help")]
+        pageTitle.stringValue = titles[activePane.rawValue]
+        for navigation in navigationButtons {
+            let active = navigation.tag == activePane.rawValue
+            navigation.contentTintColor = active ? amber : .secondaryLabelColor
+            navigation.layer?.backgroundColor = active ? NSColor(calibratedWhite: 1, alpha: 0.065).cgColor : NSColor.clear.cgColor
+        }
+        play.keyEquivalent = activePane == .game ? "\r" : ""
+        if activePane == .addons { addons.loadIfNeeded() }
+        if activePane == .news {
+            news.reload(language: LauncherLocalization.language)
+            fixes.reload(language: LauncherLocalization.language)
+        }
         refreshInstalledAddons()
+        if activePane == .game, pendingGuidanceOffer { offerFullDataIfNeeded() }
     }
 
     private func refreshInstalledAddons() {
@@ -402,7 +496,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private var locale:String { localeIDs[max(0,language.indexOfSelectedItem)] }
-    @objc private func localeChanged() { UserDefaults.standard.set(locale,forKey:"GameLocale"); log(LF("Game language selected: %@.", language.titleOfSelectedItem ?? locale)) }
+    @objc private func localeChanged() {
+        UserDefaults.standard.set(locale, forKey: "GameLocale")
+        log(LF("Game language selected: %@.", language.titleOfSelectedItem ?? locale))
+        refreshGuidance()
+    }
     private var installDestination:URL { UserDefaults.standard.string(forKey:"InstallDestination").map { URL(fileURLWithPath:$0,isDirectory:true) } ?? CleanInstaller.defaultDestination }
     private func displayPath() {
         if managedVolumeUnavailable, let record = managedVolumeRecord {
@@ -425,13 +523,24 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func log(_ text:String,error:Bool = false) { status.stringValue = text; status.textColor = error ? .systemRed : .labelColor; messages.append("\(Date().formatted(date:.omitted,time:.standard))  \(text)") }
     private func updateButtons() {
         let controlsEnabled = !busy && !updates.isPreparing
-        for b in mutationButtons { b.isEnabled = controlsEnabled }
-        removeClientButton?.isEnabled = controlsEnabled && (selected != nil || managedVolumeRecord != nil)
+        for b in mutationButtons where b.isEnabled != controlsEnabled { b.isEnabled = controlsEnabled }
         let anyGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false || LauncherCore.gameIsRunning()
         let managedFullResume = managedVolumeRecord != nil && pausedFullDataRoot != nil
         let fullDataRoot = selected?.root ?? (managedVolumeRecord != nil ? managedDestination : nil)
-        fullDataButton?.isEnabled = controlsEnabled && (selected != nil || managedFullResume) && !anyGameIsRunning
-        fullDataButton?.title = fullDataRoot == pausedFullDataRoot && pausedFullDataRoot != nil ? L("Resume full data download") : L("Download full game data")
+        let currentGuidance = guidanceRoot == selected?.root && guidanceLocale == locale ? guidanceState : nil
+        let completed = currentGuidance?.fullDataInstalled == true
+        let canShowDownload = (selected != nil && currentGuidance?.isAvailable == true || managedFullResume) && !completed
+        fullDataPanel?.isHidden = !canShowDownload
+        let downloadEnabled = controlsEnabled && canShowDownload && !anyGameIsRunning
+        if fullDataButton?.isEnabled != downloadEnabled { fullDataButton?.isEnabled = downloadEnabled }
+        let downloadTitle = fullDataRoot == pausedFullDataRoot && pausedFullDataRoot != nil ? L("Resume full data download") : L("Download full game data")
+        if fullDataButton?.title != downloadTitle { fullDataButton?.title = downloadTitle }
+        fullDataSummary.stringValue = fullDataRoot == pausedFullDataRoot && pausedFullDataRoot != nil
+            ? L("Downloaded parts are saved. Resume with the same game language; you can pause again at any time.")
+            : L("Preload about 130 GB to reduce downloads while playing. Allow about 132 GB of additional free space. You can pause and resume.")
+        dataStatus.isHidden = selected == nil || currentGuidance == nil
+        dataStatus.stringValue = completed ? L("✓ Full game data installed") : L("Starter data · more assets download while playing")
+        dataStatus.textColor = completed ? .systemGreen : muted
         fullDataButton?.toolTip = anyGameIsRunning ? L("Close all running copies of World of Warcraft first.") : L("Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.")
         language.isEnabled = controlsEnabled
         interfaceLanguage.isEnabled = controlsEnabled
@@ -446,6 +555,160 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if busy { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
         let trackedGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false
         addons.setInstallationAvailable(controlsEnabled && selected != nil && !trackedGameIsRunning)
+    }
+
+    @objc private func showClientOptions(_ sender: NSButton) {
+        let menu = NSMenu()
+        func item(_ title: String, _ action: Selector) {
+            let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            entry.target = self
+            menu.addItem(entry)
+        }
+        item(L("Locate game…"), #selector(choose))
+        item(L("Install location…"), #selector(chooseInstallLocation))
+        item(L("Show folder"), #selector(openFolder))
+        menu.addItem(.separator())
+        item(L("Verify"), #selector(verify))
+        item(L("Repair client"), #selector(repair))
+        item(L("Create separate copy…"), #selector(clone))
+        item(L("Restore backup"), #selector(restore))
+        item(L("Reset cache"), #selector(clearCache))
+        menu.addItem(.separator())
+        item(L("Logs"), #selector(openLogs))
+        item(L("Copy diagnostics"), #selector(copyDiagnostics))
+        item(L("Report a problem ↗"), #selector(reportIssue))
+        item(L("Help"), #selector(showHelp))
+        item(L("Firestorm website ↗"), #selector(openSite))
+        menu.addItem(.separator())
+        item(L("Remove client…"), #selector(removeClient))
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.minY), in: sender)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let action = menuItem.action else { return true }
+        if [#selector(openLogs), #selector(copyDiagnostics), #selector(reportIssue), #selector(showHelp), #selector(openSite)].contains(action) { return true }
+        let managedActions = [#selector(choose), #selector(chooseInstallLocation), #selector(openFolder),
+                              #selector(verify), #selector(repair), #selector(clone), #selector(restore),
+                              #selector(clearCache), #selector(removeClient)]
+        // Pop-up choices and standard Edit/app menu commands do not describe
+        // client mutations. Let their own controls handle availability.
+        guard managedActions.contains(action) else { return true }
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil else { return false }
+        if action == #selector(choose) || action == #selector(chooseInstallLocation) { return true }
+        if action == #selector(removeClient) {
+            return (selected != nil || managedVolumeRecord != nil) && gameProcess?.isRunning != true &&
+                game?.isTerminated != false && !LauncherCore.gameIsRunning()
+        }
+        if action == #selector(verify) { return selected != nil || managedVolumeRecord != nil }
+        if action == #selector(openFolder) { return selected != nil || pendingInstallDestination != nil }
+        guard selected != nil else { return false }
+        return gameProcess?.isRunning != true && game?.isTerminated != false && !LauncherCore.gameIsRunning()
+    }
+
+    @objc private func showHelp() {
+        activePane = .help
+        displayPane()
+    }
+
+    @objc private func reportIssue() {
+        NSWorkspace.shared.open(URL(string: "https://github.com/kolyanok/firestorm-macos-launcher/issues/new")!)
+    }
+
+    private func clearGuidance() {
+        guidanceRequest = UUID()
+        guidanceState = nil
+        guidanceRoot = nil
+        guidanceLocale = nil
+        pendingGuidanceOffer = false
+    }
+
+    /// This reads only small metadata off the UI thread. Never scan world-data
+    /// archives from the three-second game-process observer.
+    private func refreshGuidance(offerWhenReady: Bool = false, then: (() -> Void)? = nil) {
+        guard let selected, !managedVolumeUnavailable, pendingInstallDestination == nil else {
+            clearGuidance()
+            updateButtons()
+            return
+        }
+        let root = selected.root
+        let requestedLocale = locale
+        let generation = UUID()
+        guidanceRequest = generation
+        if guidanceRoot != root || guidanceLocale != requestedLocale { guidanceState = nil }
+        if offerWhenReady { pendingGuidanceOffer = true }
+        updateButtons()
+        DispatchQueue.global(qos: .utility).async {
+            let inspected = LauncherGuidance.inspect(root: root, locale: requestedLocale)
+            DispatchQueue.main.async {
+                guard self.guidanceRequest == generation, self.selected?.root == root,
+                      self.locale == requestedLocale, !self.managedVolumeUnavailable else { return }
+                self.guidanceState = inspected
+                self.guidanceRoot = root
+                self.guidanceLocale = requestedLocale
+                self.updateButtons()
+                if !self.busy, inspected.fullDataInstalled {
+                    self.detail.stringValue = L("The full game data for the selected language is installed. Future server updates may require more downloads.")
+                }
+                if let then { then() }
+                else if self.pendingGuidanceOffer { self.offerFullDataIfNeeded() }
+            }
+        }
+    }
+
+    @discardableResult
+    private func offerFullDataIfNeeded(launchAfterDeclining: Bool = false) -> Bool {
+        guard activePane == .game || launchAfterDeclining,
+              let selected, guidanceRoot == selected.root, guidanceLocale == locale,
+              let state = guidanceState else { return false }
+        let context = LauncherGuidance.OfferContext(
+            busy: busy || updates.isPreparing || preparingVolume || launchNoticeVisible,
+            gameIsRunning: gameProcess?.isRunning == true || game?.isTerminated == false || LauncherCore.gameIsRunning(),
+            installationPending: pendingInstallDestination != nil,
+            volumeAvailable: !managedVolumeUnavailable,
+            hasAttachedSheet: window.attachedSheet != nil,
+            windowIsVisible: window.isVisible
+        )
+        let suppressed = Set(UserDefaults.standard.stringArray(forKey: "SuppressedFullDataOffers") ?? [])
+        guard LauncherGuidance.shouldOfferFullData(state, context: context, suppressed: suppressed,
+                                                   offeredThisSession: offeredFullDataThisSession) else {
+            if state.fullDataInstalled || suppressed.contains(state.identity) || offeredFullDataThisSession.contains(state.identity) {
+                pendingGuidanceOffer = false
+            }
+            return false
+        }
+        pendingGuidanceOffer = false
+        launchNoticeVisible = true
+        let expectedLocale = locale
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = L("Download game data before playing?")
+        alert.informativeText = L("The starter client downloads world assets while you play, which can cause pauses on a slow connection. Preloading about 130 GB helps reduce this. Allow about 132 GB of additional free space. You can pause and resume the download. Some small assets may still stream.\n\nYou can also play now. The first launch may take several minutes before a window appears.")
+        alert.addButton(withTitle: L("Download data"))
+        alert.addButton(withTitle: launchAfterDeclining ? L("Play with streaming") : L("Later"))
+        alert.buttons[0].keyEquivalent = ""
+        alert.buttons[1].keyEquivalent = "\r"
+        if launchAfterDeclining { alert.addButton(withTitle: L("Cancel")) }
+        alert.showsSuppressionButton = true
+        alert.suppressionButton?.title = L("Don't ask again for this installation")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            self.launchNoticeVisible = false
+            guard self.selected?.root == selected.root, self.locale == expectedLocale else { return }
+            guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
+            self.offeredFullDataThisSession.insert(state.identity)
+            if alert.suppressionButton?.state == .on {
+                var saved = UserDefaults.standard.stringArray(forKey: "SuppressedFullDataOffers") ?? []
+                if !saved.contains(state.identity) { saved.append(state.identity) }
+                UserDefaults.standard.set(Array(saved.suffix(100)), forKey: "SuppressedFullDataOffers")
+            }
+            DispatchQueue.main.async {
+                guard self.selected?.root == selected.root, self.locale == expectedLocale,
+                      !self.busy, !self.updates.isPreparing, self.window.attachedSheet == nil else { return }
+                if response == .alertFirstButtonReturn { self.downloadFullData() }
+                else if launchAfterDeclining { self.prepareAndLaunch(selected) }
+            }
+        }
+        return true
     }
 
     private func clientForAddonChanges() throws -> GameInstallation {
@@ -531,9 +794,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     alert.addButton(withTitle: L("Move to Trash")).keyEquivalent = ""
                     alert.beginSheetModal(for: self.window) { response in
                         guard response == .alertSecondButtonReturn else { finish(.success(false)); return }
+                        let removalCore = self.core
                         DispatchQueue.global(qos: .userInitiated).async {
                             let result = Result {
-                                try FirestormAddonRemoval.trash(target, in: selected, core: self.core)
+                                try FirestormAddonRemoval.trash(target, in: selected, core: removalCore)
                                 return true
                             }
                             DispatchQueue.main.async { finish(result) }
@@ -603,6 +867,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func markManagedVolumeUnavailable() {
         managedVolumeUnavailable = true
         selected = nil
+        clearGuidance()
         badge.stringValue = L("GAME VOLUME UNAVAILABLE")
         refreshInstalledAddons()
         displayPath()
@@ -699,6 +964,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         UserDefaults.standard.set(game.root.path, forKey: "ClientRoot")
         displayPath()
         refreshInstalledAddons()
+        refreshGuidance()
     }
     @objc private func chooseInstallLocation() {
         guard !busy, !updates.isPreparing else { return }
@@ -788,7 +1054,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.preparingVolume = false
                 self.busy = false; self.installCancellation = nil; self.downloadBar.isHidden = true
                 switch result {
-                case .success(let installed):self.saveSelection(installed); self.badge.stringValue = L("READY TO PLAY"); self.log(L("Installed. Click Play to start Firestorm.")); self.detail.stringValue = Self.coldStartHint
+                case .success(let installed):
+                    self.saveSelection(installed)
+                    self.badge.stringValue = L("READY TO PLAY")
+                    self.log(L("Installed. Click Play to start Firestorm."))
+                    self.detail.stringValue = Self.coldStartHint
+                    self.refreshGuidance(offerWhenReady: true)
                 case .failure(let error):
                     if !token.isCancelled { self.diagnostics.record(failedPreparingVolume ? .mountVolume : .install, error: error) }
                     if failedPreparingVolume, self.managedVolumeRecord != nil {
@@ -857,6 +1128,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     self.pausedFullDataRoot = nil
                     self.log(L("Full game data downloaded. Click Play to start Firestorm."))
                     self.detail.stringValue = L("The full game data for the selected language is installed. Future server updates may require more downloads.")
+                    self.refreshGuidance()
                 case .failure(let error):
                     self.pausedFullDataRoot = selected.root
                     self.badge.stringValue = L("FULL DATA DOWNLOAD PAUSED")
@@ -928,6 +1200,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var patched = false
         work(.verify, { _ in let result = try self.core.check(selected); patched = result.patched; return result.message },then:{
             self.badge.stringValue = patched ? L("READY TO PLAY") : L("SETUP REQUIRED")
+            self.refreshGuidance(offerWhenReady: true)
         })
     }
     @objc private func repair() {
@@ -1045,6 +1318,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func finishClientRemoval() {
         clearManagedVolumeSelection()
         selected = nil
+        clearGuidance()
         pendingInstallDestination = nil
         pausedFullDataRoot = nil
         addons.clearOperationNotice()
@@ -1099,7 +1373,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
     @objc private func launch() {
-        guard !busy, !updates.isPreparing, !launchNoticeVisible else { return }
+        guard !busy, !updates.isPreparing, !launchNoticeVisible, window.attachedSheet == nil else { return }
         if managedVolumeRecord != nil, !managedVolumeActionReady {
             mountManagedVolume(for: .launch)
             return
@@ -1113,31 +1387,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
             return
         }
         if let running = NSWorkspace.shared.runningApplications.first(where:{$0.bundleURL?.standardizedFileURL == selected.app.standardizedFileURL && !$0.isTerminated}) { game = running; running.activate(options:[]); updateButtons(); return }
-        if let identity = coldStartNoticeIdentity(for:selected),
-           !(UserDefaults.standard.stringArray(forKey:"AcknowledgedColdStartNotices") ?? []).contains(identity) {
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = L("The first launch can take a while")
-            alert.informativeText = L("When only the starter data from Firestorm is installed, World of Warcraft may need around 10 minutes to download and prepare more data before its window appears. Slower connections may take longer.\n\nThe WoW icon may keep bouncing in the Dock without showing a window during this time. Please keep the game open and wait.")
-            alert.addButton(withTitle:L("Launch game"))
-            alert.addButton(withTitle:L("Cancel"))
-            launchNoticeVisible = true
-            alert.beginSheetModal(for:window) { [weak self] response in
-                guard let self else { return }
-                self.launchNoticeVisible = false
-                guard response == .alertFirstButtonReturn else { return }
-                var seen = UserDefaults.standard.stringArray(forKey:"AcknowledgedColdStartNotices") ?? []
-                if !seen.contains(identity) { seen.append(identity) }
-                UserDefaults.standard.set(Array(seen.suffix(100)),forKey:"AcknowledgedColdStartNotices")
-                self.prepareAndLaunch(selected)
-            }
+        if guidanceRoot != selected.root || guidanceLocale != locale || guidanceState == nil {
+            refreshGuidance(then: { [weak self] in self?.beginGameLaunch(selected) })
             return
         }
-        prepareAndLaunch(selected)
+        beginGameLaunch(selected)
+    }
+
+    private func beginGameLaunch(_ game: GameInstallation) {
+        guard selected?.root == game.root, !busy, !updates.isPreparing,
+              !launchNoticeVisible, window.attachedSheet == nil else { return }
+        if offerFullDataIfNeeded(launchAfterDeclining: true) { return }
+        prepareAndLaunch(game)
     }
     /// The marker is present for starter installs and repaired older starter
     /// stores. Its creation date distinguishes a fresh reinstall at the same path.
     private func coldStartNoticeIdentity(for game:GameInstallation)->String? {
+        if guidanceRoot == game.root, guidanceLocale == locale, guidanceState?.fullDataInstalled == true { return nil }
         let marker = game.root.appendingPathComponent("Data/data/.firestorm-index-format")
         guard let attributes = try? marker.resourceValues(forKeys:[.isRegularFileKey,.creationDateKey,.contentModificationDateKey]),
               attributes.isRegularFile == true else { return nil }
@@ -1191,7 +1457,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate {
         if let game,game.isTerminated { self.game = nil; if !busy { log(L("The game has exited.")); badge.stringValue = idleGameBadge; updateButtons() } }
         // A separately launched WoW can block preload without being tracked in
         // gameProcess. Refresh that restriction when it exits as well.
-        if !busy { updateButtons() }
+        if !busy {
+            updateButtons()
+            if pendingGuidanceOffer { offerFullDataIfNeeded() }
+        }
     }
     @objc private func openFolder() {
         if let target = pendingInstallDestination { NSWorkspace.shared.open(CleanInstaller.stagingDirectory(for:target)) }
