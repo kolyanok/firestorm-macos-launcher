@@ -163,6 +163,7 @@ struct CoreTests {
             assertions += try VolumeCapacityTests.run()
             assertions += try APFSGameVolumeTests.run()
             assertions += try APFSVolumeDiagnosticsTests.run()
+            assertions += try LauncherGuidanceTests.run()
             assertions += try NewsTests.run()
             assertions += try FirestormPromosTests.run()
             assertions += try RealmFixesTests.run()

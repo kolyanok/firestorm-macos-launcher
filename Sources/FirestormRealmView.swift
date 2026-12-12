@@ -27,6 +27,7 @@ final class FirestormRealmView: NSView {
         layer?.cornerRadius = 9
         heading.font = .systemFont(ofSize: 10, weight: .medium)
         heading.textColor = .secondaryLabelColor
+        heading.lineBreakMode = .byTruncatingTail
         name.font = .systemFont(ofSize: 13, weight: .semibold)
         name.lineBreakMode = .byTruncatingTail
         state.font = .systemFont(ofSize: 11, weight: .medium)
@@ -64,9 +65,9 @@ final class FirestormRealmView: NSView {
             population.widthAnchor.constraint(equalTo: stack.widthAnchor),
             refresh.widthAnchor.constraint(equalToConstant: 18),
             refresh.heightAnchor.constraint(equalToConstant: 16),
-            state.heightAnchor.constraint(equalToConstant: 27),
-            population.heightAnchor.constraint(equalToConstant: 27),
-            heightAnchor.constraint(equalToConstant: 116),
+            state.heightAnchor.constraint(equalToConstant: 30),
+            population.heightAnchor.constraint(equalToConstant: 30),
+            heightAnchor.constraint(equalToConstant: 124),
         ])
         render()
         refreshTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
@@ -122,7 +123,7 @@ final class FirestormRealmView: NSView {
     }
 
     private func render() {
-        heading.stringValue = L("Realm status")
+        heading.stringValue = L("Realm")
         refresh.toolTip = L("Refresh realm status")
         refresh.setAccessibilityLabel(L("Refresh realm status"))
         refresh.isEnabled = !loading
@@ -147,7 +148,7 @@ final class FirestormRealmView: NSView {
         if realm.isOnline {
             state.stringValue = realm.isLocked ? L("● Online · Restricted") : L("● Online")
             state.textColor = realm.isLocked ? .systemOrange : .systemGreen
-            population.stringValue = realm.playersOnline.map { LF("%@ players online", format($0)) }
+            population.stringValue = realm.playersOnline.map { LF("Players: %@", format($0)) }
                 ?? L("Player count unavailable")
         } else {
             state.stringValue = L("● Offline")
