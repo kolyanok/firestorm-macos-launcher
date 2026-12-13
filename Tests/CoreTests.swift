@@ -154,6 +154,7 @@ struct CoreTests {
         do {
             try checkLocalization()
             try checkDiagnostics()
+            assertions += try GameProcessDetectorTests.run()
             assertions += try CASCFullTests.run()
             assertions += try CPatchTests.run()
             assertions += try HTTPDownloadTests.run()

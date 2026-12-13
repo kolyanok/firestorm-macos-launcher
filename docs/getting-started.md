@@ -27,6 +27,8 @@ Enter the password manually in World of Warcraft. Pasted passwords can be read i
 
 The first starter launch may leave the WoW icon bouncing in the Dock for several minutes while more data is prepared. Wait for the game window instead of repeatedly launching copies.
 
+The launcher checks live WoW executable processes, including copies that have no window yet. Paths mentioned in another program's arguments and exited processes do not block launch. If a real WoW process remains after its window closes, check Activity Monitor. The close-WoW warning clears when the process exits.
+
 ## External drive and troubleshooting
 
 Keep the drive connected during downloads and gameplay. Before disconnecting it, close WoW, pause downloads and eject the drive in Finder. Reconnect it and use **Retry volume** or resume the saved download.

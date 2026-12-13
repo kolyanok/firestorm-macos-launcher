@@ -149,11 +149,7 @@ final class LauncherCore {
     }
 
     static func gameIsRunning() -> Bool {
-        if NSWorkspace.shared.runningApplications.contains(where: { app in
-            !app.isTerminated && (app.executableURL?.lastPathComponent == gameExecutableName || app.bundleURL?.lastPathComponent == gameAppName)
-        }) { return true }
-        guard let result = try? run("/usr/bin/pgrep", ["-f", "/Contents/MacOS/World of Warcraft"], allowFailure: true) else { return false }
-        return result.status == 0
+        !GameProcessDetector.runningPIDs().isEmpty
     }
 
     func check(_ game: GameInstallation) throws -> ClientStatus {
