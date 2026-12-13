@@ -19,7 +19,9 @@ Old module folders are retained under:
 _midnight_/Interface/.firestorm-addon-backups/update-<identifier>/original/
 ```
 
-Backups use additional disk space and are not automatically cleared. To restore one manually, close WoW and the launcher, keep a copy of the current add-on folders, then restore that backup's original module folders into `Interface/AddOns`. Remove only newly added modules belonging to the same package, as listed in the transaction's `journal.json`. Do not copy `journal.json` into AddOns. Ask for help through **Report a problem** if the folder set is unclear.
+Backups use additional disk space and are not automatically cleared. To undo an update, close WoW, select the add-on under **Installed add-ons**, and choose **Restore add-on…**. The latest eligible saved version is shown for confirmation. Current files become another backup, and WTF stays in place. Restoration also works if the add-on was removed and only its backup remains. Use **Manage… → Storage details…** to inspect backup sizes.
+
+For manual recovery of an older backup, close WoW and the launcher, keep a copy of the current module folders, and inspect the transaction's `journal.json` before restoring its original folders. Do not copy `journal.json` into AddOns. Ask for help through **Report a problem** if the folder set is unclear.
 
 ## Interrupted updates
 

@@ -90,6 +90,79 @@ enum HTTPDownloadTests {
                        "Cancellation before perform prevents destination creation")
         }
         try expect(Stub.requests.count == requestsBefore, "Cancellation before perform makes no HTTP request")
+
+        // Pace one real delegate callback without a CDN. Suspending the task
+        // must still allow the queued completion to finish after it is resumed.
+        let suite = "firestorm-http-limit-tests-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = GameDownloadPreferences(defaults: defaults)
+        preferences.limit = .oneMB
+        let limiter = GameDownloadLimiter(preferences: preferences)
+        let limitedDestination = folder.appendingPathComponent("limited")
+        Stub.configure(payload: payload, stopAfterFirstChunk: false, chunkSize: firstChunk)
+        let limitedStart = Date()
+        try StreamDownload(url: url, destination: limitedDestination, expected: Int64(payload.count),
+            cancellation: InstallCancellation(), objectName: "limited test data", sessionConfiguration: configuration,
+            limiter: limiter) { _ in }.perform()
+        try expect(Date().timeIntervalSince(limitedStart) >= 0.12,
+                   "A real delegate transfer is paced rather than only changing the displayed speed")
+        let limitedBytes = try Data(contentsOf: limitedDestination)
+        try expect(limitedBytes == payload,
+                   "Pacing preserves the exact HTTP response bytes and completion")
+
+        let limitPause = InstallCancellation()
+        let pauseDestination = folder.appendingPathComponent("paused-while-limited")
+        let pauseStart = Date()
+        let limitedPaused = OperationResult()
+        let limitedPauseDone = DispatchSemaphore(value: 0)
+        let pauseLimiter = GameDownloadLimiter(preferences: preferences)
+        DispatchQueue.global().async {
+            do {
+                try StreamDownload(url: url, destination: pauseDestination, expected: Int64(payload.count),
+                    cancellation: limitPause, objectName: "limited pause data", sessionConfiguration: configuration,
+                    limiter: pauseLimiter) { received in
+                        if received > 0 { limitPause.cancel() }
+                    }.perform()
+                limitedPaused.finish(error: nil)
+            } catch { limitedPaused.finish(error: error) }
+            limitedPauseDone.signal()
+        }
+        guard limitedPauseDone.wait(timeout: .now() + 3) == .success else {
+            limitPause.cancel(); throw LauncherFailure("Limited transfer pause did not finish promptly")
+        }
+        try expect(limitedPaused.error != nil && Date().timeIntervalSince(pauseStart) < 3,
+                   "Pause remains responsive while the game-download limit is active")
+        try expect(!files.fileExists(atPath: pauseDestination.path) &&
+                   files.fileExists(atPath: pauseDestination.appendingPathExtension("part").path),
+                   "A limited pause keeps a resumable prefix and does not publish success")
+
+        // A server can deliver its initial bytes and then stall indefinitely.
+        // Progress heartbeats must continue without another delegate data event.
+        Stub.configure(payload: payload, stopAfterFirstChunk: true, chunkSize: firstChunk)
+        let stalledProgress = ProgressObservations()
+        let stallCancellation = InstallCancellation()
+        let stallDestination = folder.appendingPathComponent("stalled")
+        let stallDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            do {
+                try StreamDownload(url: url, destination: stallDestination, expected: Int64(payload.count),
+                    cancellation: stallCancellation, objectName: "stalled data", sessionConfiguration: configuration) { received in
+                        stalledProgress.record(received)
+                        if received > 0 && stalledProgress.elapsed >= 1.1 { stallCancellation.cancel() }
+                    }.perform()
+            } catch {}
+            stalledProgress.finished()
+            stallDone.signal()
+        }
+        guard stallDone.wait(timeout: .now() + 3) == .success else {
+            stallCancellation.cancel(); throw LauncherFailure("Stalled progress did not emit cancellation heartbeat")
+        }
+        try expect(stalledProgress.repeatedPositiveSamples >= 4,
+                   "A stalled HTTP response emits short repeated progress ticks without new bytes")
+        try expect(stalledProgress.lastRate == 0, "No-byte heartbeats clear a stale transfer speed")
+        Thread.sleep(forTimeInterval: 0.35)
+        try expect(!stalledProgress.hadLateReport, "No download heartbeat fires after perform returns to verification")
         return assertions
     }
 
@@ -98,6 +171,28 @@ enum HTTPDownloadTests {
         private var storedError: Error?
         var error: Error? { lock.lock(); defer { lock.unlock() }; return storedError }
         func finish(error: Error?) { lock.lock(); storedError = error; lock.unlock() }
+    }
+
+    private final class ProgressObservations: @unchecked Sendable {
+        private let lock = NSLock()
+        private let start = ProcessInfo.processInfo.systemUptime
+        private var estimator = GameDownloadEstimator()
+        private var positive = 0
+        private var rate: Double = -1
+        private var stopped = false
+        private var late = false
+        var elapsed: TimeInterval { ProcessInfo.processInfo.systemUptime - start }
+        var repeatedPositiveSamples: Int { lock.lock(); defer { lock.unlock() }; return positive }
+        var lastRate: Double { lock.lock(); defer { lock.unlock() }; return rate }
+        var hadLateReport: Bool { lock.lock(); defer { lock.unlock() }; return late }
+        func record(_ received: Int64) {
+            lock.lock(); defer { lock.unlock() }
+            if stopped { late = true }
+            if received > 0 { positive += 1 }
+            rate = estimator.sample(completedBytes: received, remainingBytes: 1_000_000,
+                                    at: ProcessInfo.processInfo.systemUptime).bytesPerSecond
+        }
+        func finished() { lock.lock(); stopped = true; lock.unlock() }
     }
 
     private final class Stub: URLProtocol, @unchecked Sendable {

@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import Network
 
 private let amber = NSColor(calibratedRed: 1, green: 0.66, blue: 0.27, alpha: 1)
@@ -42,6 +43,31 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private let addons = FirestormAddonsView(frame: .zero)
     private let addonService = FirestormAddonService()
     private let addonInstaller = FirestormAddonInstaller()
+    private let addonMonitor = AddonUpdateMonitor()
+    private var addonInventoryScanning = false
+    private var addonInventoryRetryIdentity: String?
+    private var addonInventoryRetryAfter = Date.distantPast
+    private var clientTransferActive = false
+    private var exportingDiagnostics = false
+    private var downloadLimit = NSPopUpButton()
+    private struct PendingClientTransfer: Codable {
+        let sourceRoot: String
+        let sourceVolumeIdentifier: String?
+        let requestedDestination: String
+        var targetRecord: APFSGameVolume.Record?
+    }
+    private static let pendingTransferPreference = "PendingClientTransfer"
+    private var pendingClientTransfer: PendingClientTransfer? {
+        get {
+            UserDefaults.standard.data(forKey: Self.pendingTransferPreference)
+                .flatMap { try? JSONDecoder().decode(PendingClientTransfer.self, from: $0) }
+        }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                UserDefaults.standard.set(data, forKey: Self.pendingTransferPreference)
+            } else { UserDefaults.standard.removeObject(forKey: Self.pendingTransferPreference) }
+        }
+    }
     private var activePane: Pane = .game
     private var gamePane: NSScrollView?
     private var newsPane: NSScrollView?
@@ -97,6 +123,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private var messages = [String]()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        addonMonitor.changed = { [weak self] snapshot in
+            guard let self else { return }
+            if snapshot.identity == self.selected?.root.standardizedFileURL.path {
+                self.addons.applyUpdateSnapshot(snapshot)
+            }
+            self.updateAddonIndicator()
+        }
+        addons.checkUpdates = { [weak self] in self?.refreshInstalledAddons(forceCheck: true) }
+        addons.restoreAddon = { [weak self] addon, backup, completion in
+            guard let self else { completion(.failure(CancellationError())); return }
+            self.restoreAddon(addon, backup: backup, completion: completion)
+        }
         addons.installAddon = { [weak self] addon, completion in
             guard let self else {
                 completion(.failure(LauncherFailure(L("Choose a game client to manage add-ons."))))
@@ -168,10 +206,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication)->Bool { true }
     func applicationShouldTerminate(_ sender:NSApplication)->NSApplication.TerminateReply {
-        if busy || (updates.isPreparing && !updates.replacementStarted) { NSSound.beep(); return .terminateCancel }
+        if busy || exportingDiagnostics || (updates.isPreparing && !updates.replacementStarted) { NSSound.beep(); return .terminateCancel }
         return .terminateNow
     }
-    func windowShouldClose(_ sender:NSWindow)->Bool { !busy && !updates.isPreparing }
+    func windowShouldClose(_ sender:NSWindow)->Bool { !busy && !updates.isPreparing && !exportingDiagnostics }
 
     private func label(_ text:String,size:CGFloat = 13,weight:NSFont.Weight = .regular,color:NSColor = .labelColor)->NSTextField {
         let v = NSTextField(labelWithString:text)
@@ -443,6 +481,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         updates.refreshLocalization()
         addons.refreshLocalization()
         displayPane()
+        updateAddonIndicator()
         displayPath()
         updateButtons()
     }
@@ -475,13 +514,34 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if activePane == .game, pendingGuidanceOffer { offerFullDataIfNeeded() }
     }
 
-    private func refreshInstalledAddons() {
+    private func updateAddonIndicator() {
+        guard navigationButtons.indices.contains(Pane.addons.rawValue) else { return }
+        let snapshot = addonMonitor.snapshot
+        let count = snapshot.identity == selected?.root.standardizedFileURL.path ? snapshot.updateCount : 0
+        let navigation = navigationButtons[Pane.addons.rawValue]
+        navigation.title = count > 0 ? LF("Add-ons · %d", count) : L("Add-ons")
+        navigation.toolTip = count > 0 ? LF("%d add-on updates are available.", count) : L("Add-ons")
+    }
+
+    private func refreshInstalledAddons(forceCheck: Bool = false) {
         let request = UUID()
         addonInventoryRequest = request
         let identity = selected?.root.standardizedFileURL.path
+        if identity != addonInventoryRetryIdentity {
+            addonInventoryRetryIdentity = identity
+            addonInventoryRetryAfter = .distantPast
+        }
+        updateAddonIndicator()
         addons.setInventoryError(nil)
         addons.setInstalledAddons(nil, identity: identity)
-        guard activePane == .addons, let selected else { return }
+        guard let selected else {
+            addonInventoryScanning = false
+            addonMonitor.cancel()
+            addons.setAddonBackups([:])
+            updateAddonIndicator()
+            return
+        }
+        addonInventoryScanning = true
         let resources = core.resources
         let mayRecover = !busy && !updates.isPreparing && !managedVolumeUnavailable && !LauncherCore.gameIsRunning()
         DispatchQueue.global(qos: .utility).async {
@@ -489,17 +549,29 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 if mayRecover {
                     return try LauncherCore(resources: resources).withAddonInstallation(selected) {
                         try FirestormAddonInstaller.recoverPendingUpdates(in: selected)
-                        return FirestormInstalledAddons.inventory(in: selected)
+                        return (FirestormInstalledAddons.inventory(in: selected), try FirestormAddonBackups.latest(in: selected))
                     }
                 }
-                return FirestormInstalledAddons.inventory(in: selected)
+                return (FirestormInstalledAddons.inventory(in: selected), try FirestormAddonBackups.latest(in: selected))
             }
             DispatchQueue.main.async {
                 guard self.addonInventoryRequest == request else { return }
+                self.addonInventoryScanning = false
                 switch result {
-                case .success(let inventory):
+                case .success(let (inventory, backups)):
+                    self.addonInventoryRetryAfter = .distantPast
                     self.addons.setInstalledAddons(inventory, identity: identity)
+                    self.addons.setAddonBackups(backups)
+                    self.addons.applyUpdateSnapshot(self.addonMonitor.snapshot)
+                    if let identity {
+                        self.addonMonitor.check(inventory: inventory, identity: identity, force: forceCheck,
+                                                allowed: !self.busy && !self.updates.isPreparing && !self.managedVolumeUnavailable)
+                    }
+                    self.updateAddonIndicator()
                 case .failure(let error):
+                    self.addonInventoryRetryAfter = Date().addingTimeInterval(60)
+                    self.addonMonitor.cancel()
+                    self.addons.setAddonBackups([:])
                     self.addons.setInventoryError(error.localizedDescription)
                     self.diagnostics.record(.updateAddon, error: error)
                     self.log(error.localizedDescription, error: true)
@@ -584,7 +656,9 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         else { play.title = selected == nil ? L("Install") : (gameProcess?.isRunning == true || game?.isTerminated == false ? L("Return to game") : L("Play")) }
         pause.isHidden = installCancellation == nil
         pause.isEnabled = !preparingVolume && (installCancellation.map { !$0.isCancelled } ?? false)
-        pause.title = preparingVolume ? L("Preparing volume…") : (installCancellation?.isCancelled == true ? L("Pausing…") : L("Pause"))
+        pause.title = clientTransferActive
+            ? (installCancellation?.isCancelled == true ? L("Cancelling…") : L("Cancel transfer"))
+            : (preparingVolume ? L("Preparing volume…") : (installCancellation?.isCancelled == true ? L("Pausing…") : L("Pause")))
         if busy { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
         addons.setInstallationAvailable(controlsEnabled && selected != nil && !managedVolumeUnavailable && !anyGameIsRunning)
     }
@@ -603,11 +677,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item(L("Verify"), #selector(verify))
         item(L("Repair client"), #selector(repair))
         item(L("Create separate copy…"), #selector(clone))
+        item(L("Move client…"), #selector(moveClient))
         item(L("Restore backup"), #selector(restore))
         item(L("Reset cache"), #selector(clearCache))
         menu.addItem(.separator())
         item(L("Logs"), #selector(openLogs))
         item(L("Copy diagnostics"), #selector(copyDiagnostics))
+        item(L("Export diagnostics…"), #selector(exportDiagnostics))
+        item(L("Storage details…"), #selector(showStorageDetails))
+        item(L("Download settings…"), #selector(showDownloadSettings))
         item(L("Report a problem ↗"), #selector(reportIssue))
         item(L("Help"), #selector(showHelp))
         item(L("Firestorm website ↗"), #selector(openSite))
@@ -618,10 +696,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let action = menuItem.action else { return true }
-        if [#selector(openLogs), #selector(copyDiagnostics), #selector(reportIssue), #selector(showHelp), #selector(openSite)].contains(action) { return true }
+        if [#selector(openLogs), #selector(copyDiagnostics), #selector(reportIssue), #selector(showHelp), #selector(openSite),
+            #selector(showStorageDetails), #selector(showDownloadSettings)].contains(action) { return window.attachedSheet == nil }
+        if action == #selector(exportDiagnostics) { return !exportingDiagnostics && window.attachedSheet == nil }
         let managedActions = [#selector(choose), #selector(chooseInstallLocation), #selector(openFolder),
                               #selector(verify), #selector(repair), #selector(clone), #selector(restore),
-                              #selector(clearCache), #selector(removeClient)]
+                              #selector(clearCache), #selector(removeClient), #selector(moveClient)]
         // Pop-up choices and standard Edit/app menu commands do not describe
         // client mutations. Let their own controls handle availability.
         guard managedActions.contains(action) else { return true }
@@ -633,6 +713,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         if action == #selector(verify) { return selected != nil || managedVolumeRecord != nil }
         if action == #selector(openFolder) { return selected != nil || pendingInstallDestination != nil }
+        if action == #selector(moveClient), pendingInstallDestination != nil || managedVolumeUnavailable { return false }
         guard selected != nil else { return false }
         return gameProcess?.isRunning != true && game?.isTerminated != false && !LauncherCore.gameIsRunning()
     }
@@ -644,6 +725,261 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @objc private func reportIssue() {
         NSWorkspace.shared.open(URL(string: "https://github.com/kolyanok/firestorm-macos-launcher/issues/new")!)
+    }
+
+    @objc private func showDownloadSettings() {
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = L("Game download speed")
+        alert.informativeText = L("Limit starter and full game-data downloads. Changes take effect immediately. The remaining-time estimate covers downloading; checking and installing files can take more time.")
+        downloadLimit = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
+        downloadLimit.addItems(withTitles: GameDownloadLimit.allCases.map(\.title))
+        downloadLimit.menu?.autoenablesItems = false
+        downloadLimit.selectItem(at: GameDownloadLimit.allCases.firstIndex(of: GameDownloadPreferences.shared.limit) ?? 0)
+        downloadLimit.target = self
+        downloadLimit.action = #selector(downloadLimitChanged)
+        downloadLimit.setAccessibilityLabel(L("Game download speed"))
+        alert.accessoryView = downloadLimit
+        alert.addButton(withTitle: L("Done"))
+        alert.beginSheetModal(for: window)
+    }
+
+    @objc private func downloadLimitChanged() {
+        let limits = GameDownloadLimit.allCases
+        guard limits.indices.contains(downloadLimit.indexOfSelectedItem) else { return }
+        GameDownloadPreferences.shared.limit = limits[downloadLimit.indexOfSelectedItem]
+    }
+
+    @objc private func showStorageDetails() {
+        guard window.attachedSheet == nil else { return }
+        let details = LauncherStorageView(root: selected?.root, record: managedVolumeRecord)
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: LauncherStorageView.preferredSize),
+                            styleMask: [.titled], backing: .buffered, defer: false)
+        panel.title = L("Storage details")
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.contentView = details
+        details.onClose = { [weak panel, weak window] in
+            guard let panel else { return }
+            window?.endSheet(panel)
+        }
+        window.beginSheet(panel)
+    }
+
+    private func downloadProgressDetail(_ item: InstallProgress) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: item.completedBytes, countStyle: .file)
+        let total = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
+        var suffix = ""
+        if item.isNetworkTransfer, item.bytesPerSecond.isFinite, item.bytesPerSecond >= 0, item.bytesPerSecond < 1e15 {
+            let formatter = ByteCountFormatter()
+            formatter.countStyle = .file
+            formatter.allowsNonnumericFormatting = false
+            suffix = " · " + formatter.string(fromByteCount: Int64(item.bytesPerSecond)) + L("/s")
+        }
+        if item.isNetworkTransfer, let seconds = item.estimatedRemainingSeconds, seconds.isFinite, seconds > 0, seconds < 31_536_000 {
+            let formatter = DateComponentsFormatter()
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.locale = Locale(identifier: LauncherLocalization.language)
+            formatter.calendar = calendar
+            formatter.unitsStyle = .abbreviated
+            formatter.allowedUnits = seconds >= 3600 ? [.hour, .minute] : (seconds >= 60 ? [.minute, .second] : [.second])
+            formatter.maximumUnitCount = 2
+            if let time = formatter.string(from: max(1, seconds.rounded(.up))) {
+                suffix += " · " + LF("Download: about %@ remaining", time)
+            }
+        }
+        return LF("%@ / %@%@ · Downloads resume if interrupted.", size, total, suffix)
+    }
+
+    @objc private func exportDiagnostics() {
+        guard !exportingDiagnostics, window.attachedSheet == nil else { return }
+        let panel = NSSavePanel()
+        panel.title = L("Export launcher diagnostics")
+        panel.nameFieldStringValue = "Firestorm-Diagnostics.zip"
+        panel.allowedContentTypes = [.zip]
+        panel.message = L("Save a diagnostic ZIP with a summary and filtered launcher events. Nothing is uploaded automatically.")
+        panel.canCreateDirectories = true
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let destination = panel.url else { return }
+            self.exportingDiagnostics = true
+            let summary = self.diagnosticsReport()
+            let root = self.selected?.root
+            let fullRoot = self.fullDownloadDiagnosticRoot
+            DispatchQueue.global(qos: .utility).async {
+                let result = Result {
+                    try LauncherDiagnosticExport.write(summary: summary, gameRoot: root, to: destination,
+                                                       overwrite: true, fullDownloadRoot: fullRoot)
+                }
+                DispatchQueue.main.async {
+                    self.exportingDiagnostics = false
+                    switch result {
+                    case .success:
+                        self.log(L("Diagnostic ZIP saved. You can attach it to a GitHub issue."))
+                        NSWorkspace.shared.activateFileViewerSelecting([destination])
+                    case .failure(let error):
+                        self.diagnostics.record(.exportDiagnostics, error: error)
+                        self.log(error.localizedDescription, error: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func pendingTransferMatches(_ pending: PendingClientTransfer, source: GameInstallation) -> Bool {
+        if let identifier = pending.sourceVolumeIdentifier {
+            return identifier == managedVolumeRecord?.identifier && managedDestination?.standardizedFileURL == source.root.standardizedFileURL
+        }
+        return pending.sourceRoot == source.root.standardizedFileURL.path
+    }
+
+    @objc private func moveClient() {
+        let source: GameInstallation
+        do {
+            source = try clientForAddonChanges()
+            guard pendingInstallDestination == nil, !managedVolumeUnavailable else {
+                throw LauncherFailure(L("Finish the starter installation and connect the game volume before moving this client."))
+            }
+        } catch { log(error.localizedDescription, error: true); return }
+        if let pending = pendingClientTransfer, pendingTransferMatches(pending, source: source) {
+            let alert = NSAlert()
+            alert.messageText = L("Resume client transfer?")
+            alert.informativeText = LF("Saved destination: %@. The original client stays available until the copy is verified.", pending.requestedDestination)
+            alert.addButton(withTitle: L("Resume transfer"))
+            alert.addButton(withTitle: L("Choose another destination…")).keyEquivalent = ""
+            alert.addButton(withTitle: L("Cancel")).keyEquivalent = "\u{1b}"
+            alert.beginSheetModal(for: window) { response in
+                DispatchQueue.main.async {
+                    if response == .alertFirstButtonReturn {
+                        self.beginClientTransfer(source, to: URL(fileURLWithPath: pending.requestedDestination, isDirectory: true), targetRecord: pending.targetRecord)
+                    } else if response == .alertSecondButtonReturn {
+                        self.chooseTransferDestination(source)
+                    }
+                }
+            }
+        } else { chooseTransferDestination(source) }
+    }
+
+    private func chooseTransferDestination(_ source: GameInstallation) {
+        guard !busy, !updates.isPreparing, window.attachedSheet == nil else { return }
+        let panel = NSSavePanel()
+        panel.title = L("Move game client")
+        panel.nameFieldStringValue = source.root.lastPathComponent
+        panel.canCreateDirectories = true
+        panel.directoryURL = managedVolumeRecord?.backingDirectory ?? source.root.deletingLastPathComponent()
+        panel.message = L("Choose a new folder on the destination drive. Settings, add-ons and paused downloads are copied and verified before switching. Previous partial transfers are kept if you choose another destination.")
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let destination = panel.url else { return }
+            let saved = self.pendingClientTransfer
+            let targetRecord = saved.flatMap {
+                self.pendingTransferMatches($0, source: source) && $0.requestedDestination == destination.standardizedFileURL.path ? $0.targetRecord : nil
+            }
+            self.beginClientTransfer(source, to: destination, targetRecord: targetRecord)
+        }
+    }
+
+    private func beginClientTransfer(_ source: GameInstallation, to destination: URL,
+                                     targetRecord: APFSGameVolume.Record?) {
+        guard selected?.root == source.root, !busy, !updates.isPreparing else { return }
+        let sourceRecord = managedDestination?.standardizedFileURL == source.root.standardizedFileURL ? managedVolumeRecord : nil
+        let destination = destination.standardizedFileURL
+        pendingClientTransfer = PendingClientTransfer(sourceRoot: source.root.standardizedFileURL.path,
+                                                      sourceVolumeIdentifier: sourceRecord?.identifier,
+                                                      requestedDestination: destination.path, targetRecord: targetRecord)
+        let token = InstallCancellation()
+        installCancellation = token
+        clientTransferActive = true
+        busy = true
+        downloadBar.isHidden = false
+        downloadBar.doubleValue = 0
+        badge.stringValue = L("MOVING CLIENT")
+        addonMonitor.cancel()
+        updateButtons()
+        log(L("Copying and verifying the complete client. The original will be kept until verification finishes."))
+        let resources = core.resources
+        let recorder = volumeDiagnostics
+        let pausedSource = pausedFullDataRoot == source.root
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try LauncherClientTransfer(core: LauncherCore(resources: resources), volume: Self.volumeHelper(recorder: recorder))
+                    .transfer(source, to: destination, sourceRecord: sourceRecord, targetRecord: targetRecord,
+                              cancellation: token, progress: { item in
+                        DispatchQueue.main.async {
+                            guard self.installCancellation === token, self.clientTransferActive else { return }
+                            self.status.stringValue = item.message
+                            self.downloadBar.doubleValue = item.fraction
+                            self.detail.stringValue = LF("%@ / %@", ByteCountFormatter.string(fromByteCount: item.completedBytes, countStyle: .file),
+                                                         ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file))
+                        }
+                    }, recordCreated: { record in
+                        DispatchQueue.main.sync {
+                            guard var pending = self.pendingClientTransfer,
+                                  pending.requestedDestination == destination.path else { return }
+                            pending.targetRecord = record
+                            self.pendingClientTransfer = pending
+                        }
+                    })
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                self.clientTransferActive = false
+                self.installCancellation = nil
+                self.downloadBar.isHidden = true
+                switch result {
+                case .success(let moved):
+                    if let record = moved.record {
+                        self.persistManagedVolume(record, destination: moved.installation.root, installationPending: false)
+                        self.managedVolumeUnavailable = false
+                    } else { self.clearManagedVolumeSelection() }
+                    self.pausedFullDataRoot = pausedSource ? moved.installation.root : nil
+                    self.saveSelection(moved.installation)
+                    self.pendingClientTransfer = nil
+                    self.badge.stringValue = self.idleGameBadge
+                    self.log(L("Client transferred and verified. The new location is selected."))
+                    self.updateButtons()
+                    self.offerOriginalTransferCleanup(moved)
+                case .failure(let error):
+                    if !token.isCancelled { self.diagnostics.record(.transferClient, error: error) }
+                    self.badge.stringValue = self.idleGameBadge
+                    self.log(error.localizedDescription, error: !token.isCancelled)
+                    self.detail.stringValue = L("The original client is still selected. Use Move client again to resume the saved destination.")
+                    self.updateButtons()
+                    self.refreshInstalledAddons()
+                }
+            }
+        }
+    }
+
+    private func offerOriginalTransferCleanup(_ moved: LauncherClientTransfer.Result) {
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = L("The new client is ready")
+        if !moved.canTrashSource {
+            alert.informativeText = LF("The original APFS image was kept because it can contain files outside the copied client. You can inspect and remove it in Finder after checking the new installation.\n\n%@", moved.sourceRecord?.imageURL.path ?? moved.source.root.path)
+            alert.addButton(withTitle: L("Done"))
+            alert.addButton(withTitle: L("Show original")).keyEquivalent = ""
+            alert.beginSheetModal(for: window) { response in
+                if response == .alertSecondButtonReturn {
+                    NSWorkspace.shared.activateFileViewerSelecting([moved.sourceRecord?.imageURL ?? moved.source.root])
+                }
+            }
+            return
+        }
+        alert.informativeText = LF("The verified client is selected at %@. Keep the original folder as a backup, or move it to the Trash. If the original changed since copying, it will be kept. Empty the Trash to reclaim space.\n\nOriginal: %@", moved.installation.root.path, moved.source.root.path)
+        alert.addButton(withTitle: L("Keep original"))
+        alert.addButton(withTitle: L("Move original to Trash")).keyEquivalent = ""
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertSecondButtonReturn else { return }
+            self.work(.transferClient, { _ in
+                let cleanup = LauncherCore()
+                let target = try cleanup.removalTarget(for: moved.source)
+                try cleanup.trashClient(moved.source, confirmed: target) { folder in
+                    let destinationLock = try cleanup.acquireLock(moved.installation.root)
+                    defer { LauncherCore.releaseLock(destinationLock) }
+                    try LauncherClientTransfer(core: cleanup).validateForSourceRemoval(moved)
+                    try FileManager.default.trashItem(at: folder, resultingItemURL: nil)
+                }
+                return L("Original client moved to the Trash. The transferred client remains selected.")
+            })
+        }
     }
 
     private func clearGuidance() {
@@ -783,6 +1119,50 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 switch result {
                 case .success(let package): self.addonInstaller.install(package, in: selected, completion: finish)
                 case .failure(let error): finish(.failure(error))
+                }
+            }
+        }
+    }
+
+    private func restoreAddon(_ addon: FirestormAddon, backup: FirestormAddonBackups.Backup,
+                              completion: @escaping (Result<[String], Error>) -> Void) {
+        let installation: GameInstallation
+        do {
+            installation = try clientForAddonChanges()
+            guard backup.addonID == addon.id else { throw FirestormAddonService.Failure.invalidResponse }
+        } catch { completion(.failure(error)); return }
+        busy = true
+        updateButtons()
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = LF("Restore the previous version of %@?", addon.title)
+        alert.informativeText = LF("Saved version: %@. Current add-on files will be backed up before restoration. Your settings in WTF will be kept.", backup.version ?? L("Unknown"))
+        alert.addButton(withTitle: L("Cancel"))
+        alert.addButton(withTitle: L("Restore add-on")).keyEquivalent = ""
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertSecondButtonReturn else {
+                self.busy = false
+                self.updateButtons()
+                completion(.failure(CancellationError()))
+                return
+            }
+            self.log(LF("Restoring add-on %@…", addon.title))
+            let resources = self.core.resources
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = Result {
+                    try FirestormAddonBackups.restore(backup, in: installation, core: LauncherCore(resources: resources))
+                }
+                DispatchQueue.main.async {
+                    self.busy = false
+                    switch result {
+                    case .success: self.log(LF("Restored add-on %@.", addon.title))
+                    case .failure(let error):
+                        self.diagnostics.record(.restoreAddon, error: error)
+                        self.log(error.localizedDescription, error: true)
+                    }
+                    self.refreshInstalledAddons(forceCheck: true)
+                    self.updateButtons()
+                    completion(result)
                 }
             }
         }
@@ -1211,10 +1591,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         guard self.installCancellation === token, !token.isCancelled else { return }
                         self.status.stringValue = item.message
                         self.downloadBar.doubleValue = item.fraction
-                        let size = ByteCountFormatter.string(fromByteCount:item.completedBytes,countStyle:.file)
-                        let total = ByteCountFormatter.string(fromByteCount:item.totalBytes,countStyle:.file)
-                        let speed = item.bytesPerSecond > 0 ? " · " + ByteCountFormatter.string(fromByteCount:Int64(item.bytesPerSecond),countStyle:.file) + L("/s") : ""
-                        self.detail.stringValue = LF("%@ / %@%@ · Downloads resume if interrupted.", size, total, speed)
+                        self.detail.stringValue = self.downloadProgressDetail(item)
                     }
                 }
             }
@@ -1276,10 +1653,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                         guard self.installCancellation === token, !token.isCancelled else { return }
                         self.status.stringValue = item.message
                         self.downloadBar.doubleValue = item.fraction
-                        let size = ByteCountFormatter.string(fromByteCount: item.completedBytes, countStyle: .file)
-                        let total = ByteCountFormatter.string(fromByteCount: item.totalBytes, countStyle: .file)
-                        let speed = item.bytesPerSecond > 0 ? " · " + ByteCountFormatter.string(fromByteCount: Int64(item.bytesPerSecond), countStyle: .file) + L("/s") : ""
-                        self.detail.stringValue = LF("%@ / %@%@ · Downloads resume if interrupted.", size, total, speed)
+                        self.detail.stringValue = self.downloadProgressDetail(item)
                     }
                 }
             }
@@ -1327,8 +1701,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard !preparingVolume, let token = installCancellation, !token.isCancelled else { return }
         token.cancel()
         pause.isEnabled = false
-        pause.title = L("Pausing…")
-        log(L("Pausing… Downloaded parts will be kept."))
+        pause.title = clientTransferActive ? L("Cancelling…") : L("Pausing…")
+        log(clientTransferActive ? L("Cancelling transfer. The original client will be kept.") : L("Pausing… Downloaded parts will be kept."))
     }
     private func work(_ diagnosticOperation: LauncherDiagnostics.Operation,
                       _ operation:@escaping (@escaping (String)->Void)throws->String,then:(()->Void)? = nil) {
@@ -1370,6 +1744,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         work(.verify, { _ in let result = try self.core.check(selected); patched = result.patched; return result.message },then:{
             self.badge.stringValue = patched ? L("READY TO PLAY") : L("SETUP REQUIRED")
             self.refreshGuidance(offerWhenReady: true)
+            self.refreshInstalledAddons()
         })
     }
     @objc private func repair() {
@@ -1513,7 +1888,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
-    private func copyDiagnosticsReport(managedMountAvailable: Bool? = nil) {
+    private func diagnosticsReport(managedMountAvailable: Bool? = nil) -> String {
         var report = diagnostics.report(launcherVersion: launcherVersion, gameVersion: selected?.version,
                                         realmStatus: realmStatus.diagnosticsStatus, loginStatus: loginDiagnosticsStatus,
                                         launcherBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
@@ -1533,6 +1908,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if let summary = volumeDiagnostics.summary() {
             report += "\n\n" + summary
         }
+        return report
+    }
+
+    private func copyDiagnosticsReport(managedMountAvailable: Bool? = nil) {
+        let report = diagnosticsReport(managedMountAvailable: managedMountAvailable)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         if pasteboard.setString(report, forType: .string) {
@@ -1635,6 +2015,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if !busy {
             updateButtons()
             if pendingGuidanceOffer { offerFullDataIfNeeded() }
+            if !addonInventoryScanning, !updates.isPreparing, !managedVolumeUnavailable,
+               window.isVisible, let selected,
+               Date() >= addonInventoryRetryAfter,
+               addonMonitor.needsCheck(identity: selected.root.standardizedFileURL.path) {
+                refreshInstalledAddons()
+            }
         }
     }
     @objc private func openFolder() {

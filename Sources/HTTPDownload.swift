@@ -34,6 +34,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private let cancellation: InstallCancellation
     private let objectName: String
     private let sessionConfiguration: URLSessionConfiguration?
+    private let limiter: GameDownloadLimiter
     private let report: (Int64) -> Void
     private let completion = DispatchSemaphore(value: 0)
     private let chunkSize: Int64 = 8 * 1024 * 1024
@@ -49,10 +50,13 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private var responseStatus: Int?
     private var responseEndExclusive: Int64?
     private var failure: Error?
-    private var lastReport = Date.distantPast
+    private var lastReport: TimeInterval = -.infinity
+    private var progressQueue: DispatchQueue?
+    private var reportingHeartbeat = false
 
     init(url: URL, destination: URL, expected: Int64, cancellation: InstallCancellation,
          objectName: String, sessionConfiguration: URLSessionConfiguration? = nil,
+         limiter: GameDownloadLimiter = .shared,
          report: @escaping (Int64) -> Void) {
         self.url = url
         self.destination = destination
@@ -60,6 +64,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         self.cancellation = cancellation
         self.objectName = objectName
         self.sessionConfiguration = sessionConfiguration
+        self.limiter = limiter
         self.report = report
     }
 
@@ -96,8 +101,28 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
+        let delegateQueue = DispatchQueue(label: "Firestorm.game-download.delegate", qos: .utility)
+        queue.underlyingQueue = delegateQueue
+        progressQueue = delegateQueue
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: queue)
-        defer { session.invalidateAndCancel() }
+        // Delegate callbacks and the heartbeat share one queue, including all
+        // reads of received and all calls into the caller's mutable estimator.
+        let heartbeat = DispatchSource.makeTimerSource(queue: delegateQueue)
+        reportingHeartbeat = true
+        heartbeat.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(25))
+        heartbeat.setEventHandler { [weak self] in
+            guard let self, self.reportingHeartbeat else { return }
+            self.reportProgress()
+        }
+        heartbeat.resume()
+        defer {
+            heartbeat.cancel()
+            // Drain any queued tick before returning to checksum/conversion.
+            // No late download report can overwrite a new filesystem phase.
+            delegateQueue.sync { self.reportingHeartbeat = false }
+            progressQueue = nil
+            session.invalidateAndCancel()
+        }
 
         while received < expected {
             try cancellation.check()
@@ -109,7 +134,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         self.handle = nil
         try FileManager.default.moveItem(at: partial, to: destination)
         record(LF("Complete: %@/%@ bytes. Awaiting content verification.", String(received), String(expected)))
-        report(received)
+        reportFromCaller()
     }
 
     private func receiveChunk(using session: URLSession) throws {
@@ -152,7 +177,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         }
         guard received > start else { throw problem(L("the CDN response made no download progress")) }
         record(LF("Response complete: HTTP %@, received=%@/%@.", String(responseStatus ?? 0), String(received), String(expected)))
-        report(received)
+        reportFromCaller()
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
@@ -225,17 +250,42 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             guard received <= maximum, Int64(data.count) <= maximum - received else {
                 throw problem(LF("HTTP %@ sent bytes beyond its validated range: current %@, chunk %@, limit %@", String(responseStatus ?? 0), String(received), String(data.count), String(maximum)))
             }
-            try handle.write(contentsOf: data)
-            received += Int64(data.count)
-            if Date().timeIntervalSince(lastReport) > 0.2 {
-                lastReport = Date()
-                report(received)
+            var suspended = false
+            defer { if suspended { dataTask.resume() } }
+            var offset = 0
+            while offset < data.count {
+                // Also bound an initially-unlimited callback in case the UI
+                // enables pacing while it is being processed.
+                let piece = limiter.isLimited || suspended ? GameDownloadRateBudget.quantum : 1024 * 1024
+                let end = min(data.count, offset + piece)
+                try limiter.consume(end - offset, cancellation: cancellation) {
+                    if !suspended { dataTask.suspend(); suspended = true }
+                }
+                try handle.write(contentsOf: offset == 0 && end == data.count ? data : data.subdata(in: offset..<end))
+                received += Int64(end - offset)
+                offset = end
+                reportProgress()
             }
         } catch {
             if failure == nil { failure = error }
             record(LF("Transfer interrupted: %@; received=%@/%@.", error.localizedDescription, String(received), String(expected)))
             dataTask.cancel()
         }
+    }
+
+    /// Called only on the serial URLSession/heartbeat queue.
+    private func reportProgress(force: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard force || now - lastReport >= 0.2 else { return }
+        lastReport = now
+        report(received)
+    }
+
+    /// perform()/receiveChunk() run outside the delegate queue. Serialize their
+    /// final reports with timer ticks instead of racing a caller's rate window.
+    private func reportFromCaller() {
+        if let progressQueue { progressQueue.sync { self.reportProgress(force: true) } }
+        else { report(received) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {

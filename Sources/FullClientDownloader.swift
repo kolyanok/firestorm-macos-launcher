@@ -283,9 +283,17 @@ final class FullClientDownloader {
         }
         trace.record("resume_verification_complete", fields: ["verified": String(verifiedArchives.count),
                      "candidates": String(jobs.count), "workers": String(workers)])
-        let start = Date()
         var finished: Int64 = 0
-        var networkBytes: Int64 = 0
+        var remainingAfter = [Int64](repeating: 0, count: plan.transfers.count)
+        var remaining: Int64 = 0
+        for index in plan.transfers.indices.reversed() {
+            remainingAfter[index] = remaining
+            if verifiedArchives[checkpoint.firstArchive + index] == nil {
+                let transfer = plan.transfers[index]
+                remaining += GameDownloadEstimator.remainingBytes(expected: transfer.part.size,
+                    destination: cache.appendingPathComponent(transfer.part.file))
+            }
+        }
         var archives: [Int] = []
         for (index, transfer) in plan.transfers.enumerated() {
             try autoreleasepool {
@@ -311,16 +319,17 @@ final class FullClientDownloader {
                             try cancellation.check()
                             trace.phase("download_part", file: transfer.part.file, part: index + 1, parts: plan.transfers.count,
                                         fields: ["attempt": String(attempt + 1), "expected_size": String(transfer.part.size), "expected_md5": transfer.part.md5])
-                            var previous: Int64? = nil
+                            var estimator = GameDownloadEstimator()
                             do {
                                 try StreamDownload(url: transfer.url, destination: file, expected: transfer.part.size,
                                                    cancellation: cancellation, objectName: transfer.part.file) { received in
-                                    if let previous { networkBytes += max(0, received - previous) }
-                                    previous = received
+                                    let estimate = estimator.sample(completedBytes: received,
+                                        remainingBytes: max(0, transfer.part.size - received) + remainingAfter[index])
                                     trace.progress(received, total: transfer.part.size)
                                     progress(.init(message: LF("Downloading %@…", transfer.part.file),
                                                    completedBytes: finished + received, totalBytes: plan.totalBytes,
-                                                   bytesPerSecond: Double(networkBytes) / max(0.1, Date().timeIntervalSince(start))))
+                                                   bytesPerSecond: estimate.bytesPerSecond,
+                                                   estimatedRemainingSeconds: estimate.remainingSeconds, isNetworkTransfer: true))
                                 }.perform()
                                 trace.phase("verify_part", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
                                 guard try Self.validPart(file, part: transfer.part, cancellation: cancellation, trace: trace) else {

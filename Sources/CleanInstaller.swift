@@ -7,6 +7,8 @@ struct InstallProgress {
     let completedBytes: Int64
     let totalBytes: Int64
     let bytesPerSecond: Double
+    var estimatedRemainingSeconds: TimeInterval? = nil
+    var isNetworkTransfer = false
     var fraction: Double { totalBytes > 0 ? min(1, Double(completedBytes) / Double(totalBytes)) : 0 }
 }
 
@@ -114,13 +116,15 @@ final class CleanInstaller: @unchecked Sendable {
         try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
         let total = Self.objects.reduce(Int64(0)) { $0 + $1.size }
         var finished: Int64 = 0
-        let start = Date()
-        let initialBytes = Self.objects.reduce(Int64(0)) { amount, object in
-            if fm.fileExists(atPath:downloads.appendingPathComponent(object.key).path) { return amount + object.size }
-            let part = downloads.appendingPathComponent(object.key + ".part")
-            return amount + min(object.size, ((try? fm.attributesOfItem(atPath: part.path)[.size]) as? NSNumber)?.int64Value ?? 0)
+        var remainingAfter = [Int64](repeating: 0, count: Self.objects.count)
+        var remaining: Int64 = 0
+        for index in Self.objects.indices.reversed() {
+            remainingAfter[index] = remaining
+            let object = Self.objects[index]
+            remaining += GameDownloadEstimator.remainingBytes(expected: object.size,
+                destination: downloads.appendingPathComponent(object.key))
         }
-        for object in Self.objects {
+        for (index, object) in Self.objects.enumerated() {
             try cancellation.check()
             let file = downloads.appendingPathComponent(object.key)
             try LauncherCore.ensureMutablePath(file, root: stage)
@@ -132,11 +136,14 @@ final class CleanInstaller: @unchecked Sendable {
                 for attempt in 0..<3 {
                     try cancellation.check()
                     do {
+                        var estimator = GameDownloadEstimator()
                         let transfer = StreamDownload(url: url, destination: file, expected: object.size, cancellation: cancellation, objectName: L(object.title)) { received in
                             let all = base + received
-                            let elapsed = max(0.1, Date().timeIntervalSince(start))
-                            let rate = max(0, Double(all - initialBytes) / elapsed)
-                            progress(.init(message: LF("Downloading %@…", L(object.title)), completedBytes: all, totalBytes: total, bytesPerSecond: rate))
+                            let estimate = estimator.sample(completedBytes: received,
+                                remainingBytes: max(0, object.size - received) + remainingAfter[index])
+                            progress(.init(message: LF("Downloading %@…", L(object.title)), completedBytes: all,
+                                           totalBytes: total, bytesPerSecond: estimate.bytesPerSecond,
+                                           estimatedRemainingSeconds: estimate.remainingSeconds, isNetworkTransfer: true))
                         }
                         try transfer.perform()
                         progress(.init(message: LF("Checking %@…", L(object.title)), completedBytes: base + object.size, totalBytes: total, bytesPerSecond: 0))
