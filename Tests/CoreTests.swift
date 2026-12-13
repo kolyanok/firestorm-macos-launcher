@@ -172,6 +172,8 @@ struct CoreTests {
             assertions += try FirestormAddonCatalogTests.run()
             assertions += try FirestormAddonInstallerTests.run()
             assertions += try FirestormInstalledAddonsTests.run()
+            assertions += try FirestormAddonUpdatesTests.run()
+            assertions += try FirestormAddonUpdateInstallerTests.run()
             assertions += try FirestormAddonRemovalTests.run()
             try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: temporary) }

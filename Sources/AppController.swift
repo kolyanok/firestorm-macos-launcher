@@ -108,6 +108,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             guard let self else { completion(.success(false)); return }
             self.removeAddon(addon, completion: completion)
         }
+        addons.updateAddon = { [weak self] addon, package, completion in
+            guard let self else {
+                completion(.failure(LauncherFailure(L("Choose a game client to manage add-ons."))))
+                return
+            }
+            self.updateAddon(addon, package: package, completion: completion)
+        }
+        addons.updateAllAddons = { [weak self] items, completion in
+            guard let self else {
+                completion(.failure(LauncherFailure(L("Choose a game client to manage add-ons."))))
+                return
+            }
+            self.updateAllAddons(items, completion: completion)
+        }
         updates.downloadUnavailableReason = { [weak self] in
             guard let self else { return "The launcher is not ready to update." }
             return self.busy ? "Wait for the current game operation to finish, then try again." : nil
@@ -464,13 +478,32 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private func refreshInstalledAddons() {
         let request = UUID()
         addonInventoryRequest = request
-        addons.setInstalledAddons(nil)
+        let identity = selected?.root.standardizedFileURL.path
+        addons.setInventoryError(nil)
+        addons.setInstalledAddons(nil, identity: identity)
         guard activePane == .addons, let selected else { return }
+        let resources = core.resources
+        let mayRecover = !busy && !updates.isPreparing && !managedVolumeUnavailable && !LauncherCore.gameIsRunning()
         DispatchQueue.global(qos: .utility).async {
-            let ids = FirestormInstalledAddons.ids(in: selected)
+            let result = Result {
+                if mayRecover {
+                    return try LauncherCore(resources: resources).withAddonInstallation(selected) {
+                        try FirestormAddonInstaller.recoverPendingUpdates(in: selected)
+                        return FirestormInstalledAddons.inventory(in: selected)
+                    }
+                }
+                return FirestormInstalledAddons.inventory(in: selected)
+            }
             DispatchQueue.main.async {
                 guard self.addonInventoryRequest == request else { return }
-                self.addons.setInstalledAddons(ids)
+                switch result {
+                case .success(let inventory):
+                    self.addons.setInstalledAddons(inventory, identity: identity)
+                case .failure(let error):
+                    self.addons.setInventoryError(error.localizedDescription)
+                    self.diagnostics.record(.updateAddon, error: error)
+                    self.log(error.localizedDescription, error: true)
+                }
             }
         }
     }
@@ -553,8 +586,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         pause.isEnabled = !preparingVolume && (installCancellation.map { !$0.isCancelled } ?? false)
         pause.title = preparingVolume ? L("Preparing volume…") : (installCancellation?.isCancelled == true ? L("Pausing…") : L("Pause"))
         if busy { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
-        let trackedGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false
-        addons.setInstallationAvailable(controlsEnabled && selected != nil && !trackedGameIsRunning)
+        addons.setInstallationAvailable(controlsEnabled && selected != nil && !managedVolumeUnavailable && !anyGameIsRunning)
     }
 
     @objc private func showClientOptions(_ sender: NSButton) {
@@ -756,6 +788,137 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
+    private func freshAddonStatus(_ package: FirestormAddonPackage, in installation: GameInstallation,
+                                  completion: @escaping (Result<FirestormAddonUpdates.Status, Error>) -> Void) {
+        let resources = core.resources
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result {
+                try LauncherCore(resources: resources).withAddonInstallation(installation) {
+                    try FirestormAddonInstaller.recoverPendingUpdates(in: installation)
+                    guard let installed = FirestormInstalledAddons.inventory(in: installation)[package.id] else {
+                        throw LauncherFailure(L("This add-on is no longer installed."))
+                    }
+                    return FirestormAddonUpdates.status(installed: installed, package: package)
+                }
+            }
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    private func updateAddon(_ addon: FirestormAddon, package: FirestormAddonPackage,
+                             completion: @escaping (Result<[String], Error>) -> Void) {
+        let installation: GameInstallation
+        do {
+            installation = try clientForAddonChanges()
+            guard package.id == addon.id else { throw FirestormAddonService.Failure.invalidResponse }
+        } catch { completion(.failure(error)); return }
+        busy = true
+        updateButtons()
+        let finish: (Result<[String], Error>) -> Void = { result in
+            self.busy = false
+            switch result {
+            case .success: self.log(LF("Updated add-on %@.", addon.title))
+            case .failure(let error) where error is CancellationError: break
+            case .failure(let error):
+                self.diagnostics.record(.updateAddon, error: error)
+                self.log(error.localizedDescription, error: true)
+            }
+            self.refreshInstalledAddons()
+            self.updateButtons()
+            completion(result)
+        }
+        let perform = {
+            guard self.selected?.root == installation.root else {
+                finish(.failure(LauncherFailure(L("The game folder changed. Review it and try again."))))
+                return
+            }
+            self.log(LF("Updating add-on %@…", addon.title))
+            self.addonInstaller.update(package, in: installation, completion: finish)
+        }
+        freshAddonStatus(package, in: installation) { result in
+            switch result {
+            case .failure(let error): finish(.failure(error))
+            case .success(.newerInstalled):
+                finish(.failure(LauncherFailure(L("A newer add-on version is installed. It was kept."))))
+            case .success(.current): finish(.failure(CancellationError()))
+            case .success(.updateAvailable): perform()
+            case .success(.unknown):
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = LF("Install the catalog version of %@?", addon.title)
+                alert.informativeText = LF("The installed version cannot be compared reliably. This installs version %@ from Firestorm and may replace a newer or modified copy. Old add-on files will be backed up in Interface/.firestorm-addon-backups; settings in WTF will be kept.", package.version)
+                alert.addButton(withTitle: L("Cancel"))
+                alert.addButton(withTitle: L("Install catalog version")).keyEquivalent = ""
+                alert.beginSheetModal(for: self.window) { response in
+                    guard response == .alertSecondButtonReturn else {
+                        finish(.failure(CancellationError())); return
+                    }
+                    DispatchQueue.main.async { perform() }
+                }
+            }
+        }
+    }
+
+    private func updateAllAddons(_ items: [(FirestormAddon, FirestormAddonPackage)],
+                                completion: @escaping (Result<Int, Error>) -> Void) {
+        let installation: GameInstallation
+        do {
+            installation = try clientForAddonChanges()
+            guard Set(items.map { $0.0.id }).count == items.count,
+                  items.allSatisfy({ $0.0.id == $0.1.id }) else {
+                throw FirestormAddonService.Failure.invalidResponse
+            }
+        } catch { completion(.failure(error)); return }
+        guard !items.isEmpty else { completion(.success(0)); return }
+        busy = true
+        updateButtons()
+        var updated = 0
+        var failed = 0
+        func finish() {
+            busy = false
+            let result: Result<Int, Error>
+            if failed == 0 {
+                log(LF("Updated %d add-ons.", updated))
+                result = .success(updated)
+            } else {
+                let error = LauncherFailure(LF("Updated %d add-ons; %d failed. Open Logs for details.", updated, failed))
+                log(error.localizedDescription, error: true)
+                result = .failure(error)
+            }
+            refreshInstalledAddons()
+            updateButtons()
+            completion(result)
+        }
+        func next(_ index: Int) {
+            guard index < items.count else { finish(); return }
+            let (addon, package) = items[index]
+            func recordFailure(_ error: Error) {
+                failed += 1
+                diagnostics.record(.updateAddon, error: error)
+                log(LF("Could not update %@. %@", addon.title, error.localizedDescription), error: true)
+            }
+            freshAddonStatus(package, in: installation) { result in
+                switch result {
+                case .failure(let error): recordFailure(error); next(index + 1)
+                case .success(.current), .success(.newerInstalled): next(index + 1)
+                case .success(.unknown):
+                    recordFailure(LauncherFailure(L("The installed add-on version could not be compared. Use Install catalog version for this add-on.")))
+                    next(index + 1)
+                case .success(.updateAvailable):
+                    self.log(LF("Updating add-on %@…", addon.title))
+                    self.addonInstaller.update(package, in: installation) { outcome in
+                        switch outcome {
+                        case .success: updated += 1; self.log(LF("Updated add-on %@.", addon.title))
+                        case .failure(let error): recordFailure(error)
+                        }
+                        DispatchQueue.main.async { next(index + 1) }
+                    }
+                }
+            }
+        }
+        next(0)
+    }
+
     private func removeAddon(_ addon: FirestormAddon, completion: @escaping (Result<Bool, Error>) -> Void) {
         let selected: GameInstallation
         do { selected = try clientForAddonChanges() }
@@ -779,8 +942,14 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             completion(result)
         }
 
+        let removalResources = core.resources
         DispatchQueue.global(qos: .userInitiated).async {
-            let outcome = Result { try FirestormAddonRemoval.target(id: addon.id, in: selected) }
+            let outcome = Result {
+                try LauncherCore(resources: removalResources).withAddonInstallation(selected) {
+                    try FirestormAddonInstaller.recoverPendingUpdates(in: selected)
+                    return try FirestormAddonRemoval.target(id: addon.id, in: selected)
+                }
+            }
             DispatchQueue.main.async {
                 switch outcome {
                 case .failure(let error): finish(.failure(error))
@@ -794,10 +963,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     alert.addButton(withTitle: L("Move to Trash")).keyEquivalent = ""
                     alert.beginSheetModal(for: self.window) { response in
                         guard response == .alertSecondButtonReturn else { finish(.success(false)); return }
-                        let removalCore = self.core
+                        let removalResources = self.core.resources
                         DispatchQueue.global(qos: .userInitiated).async {
                             let result = Result {
-                                try FirestormAddonRemoval.trash(target, in: selected, core: removalCore)
+                                try FirestormAddonRemoval.trash(target, in: selected, core: LauncherCore(resources: removalResources))
                                 return true
                             }
                             DispatchQueue.main.async { finish(result) }
@@ -1412,7 +1581,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
     private func prepareAndLaunch(_ selected:GameInstallation) {
         let currentLocale = locale
-        work(.prepareLaunch, { progress in try self.core.prepare(selected,locale:currentLocale,progress:progress); return L("Launching game…") },then:{self.openGame(selected)})
+        work(.prepareLaunch, { progress in
+            try self.core.withAddonInstallation(selected) {
+                try FirestormAddonInstaller.recoverPendingUpdates(in: selected)
+            }
+            try self.core.prepare(selected,locale:currentLocale,progress:progress)
+            return L("Launching game…")
+        },then:{self.openGame(selected)})
     }
     private func openGame(_ selected:GameInstallation) {
         let starterInstall = coldStartNoticeIdentity(for:selected) != nil

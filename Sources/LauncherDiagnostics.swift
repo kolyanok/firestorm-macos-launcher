@@ -32,6 +32,7 @@ struct LauncherDiagnostics {
         case resetCache = "Reset game cache"
         case removeClient = "Remove client"
         case installAddon = "Install add-on"
+        case updateAddon = "Update add-on"
         case removeAddon = "Remove add-on"
     }
 

@@ -31,6 +31,7 @@ enum FirestormAddonRemoval {
 
     static func trash(_ target: Target, in game: GameInstallation, core: LauncherCore) throws {
         try core.withAddonInstallation(game) {
+            try FirestormAddonInstaller.recoverPendingUpdates(in: game)
             try trash(target, in: game) { folder in
                 var location: NSURL?
                 try FileManager.default.trashItem(at: folder, resultingItemURL: &location)

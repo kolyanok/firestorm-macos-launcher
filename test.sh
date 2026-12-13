@@ -16,12 +16,13 @@ xcrun swiftc -parse-as-library -swift-version 5 -target "$architecture-apple-mac
   "$project/Sources/LauncherGuidance.swift" "$project/Sources/LauncherCore.swift" "$project/Sources/CASCStorage.swift" "$project/Sources/FirestormAPI.swift" \
   "$project/Sources/FirestormNews.swift" "$project/Sources/FirestormPromos.swift" "$project/Sources/FirestormRealm.swift" "$project/Sources/FirestormFixes.swift" \
   "$project/Sources/FirestormAddons.swift" "$project/Sources/FirestormAddonInstaller.swift" \
-  "$project/Sources/FirestormInstalledAddons.swift" "$project/Sources/FirestormAddonRemoval.swift" \
+  "$project/Sources/FirestormInstalledAddons.swift" "$project/Sources/FirestormAddonUpdates.swift" "$project/Sources/FirestormAddonRemoval.swift" \
   "$project/Sources/LauncherUpdates.swift" "$project/Sources/LauncherUpdateInstaller.swift" "$project/Sources/LauncherDiagnostics.swift" \
   "$project/Tests/CASCFullTests.swift" "$project/Tests/CPatchTests.swift" "$project/Tests/FullDownloadTests.swift" "$project/Tests/FullArchiveVerifierTests.swift" "$project/Tests/FullDownloadTraceTests.swift" "$project/Tests/VolumeCapacityTests.swift" "$project/Tests/APFSGameVolumeTests.swift" "$project/Tests/APFSVolumeDiagnosticsTests.swift" \
   "$project/Tests/HTTPDownloadTests.swift" "$project/Tests/LauncherGuidanceTests.swift" "$project/Tests/CoreTests.swift" "$project/Tests/NewsTests.swift" "$project/Tests/FirestormPromosTests.swift" "$project/Tests/RealmFixesTests.swift" \
   "$project/Tests/WowheadLinksTests.swift" "$project/Tests/LauncherUpdateTests.swift" \
   "$project/Tests/FirestormAddonCatalogTests.swift" "$project/Tests/FirestormAddonInstallerTests.swift" \
-  "$project/Tests/FirestormInstalledAddonsTests.swift" "$project/Tests/FirestormAddonRemovalTests.swift" \
+  "$project/Tests/FirestormInstalledAddonsTests.swift" "$project/Tests/FirestormAddonUpdatesTests.swift" \
+  "$project/Tests/FirestormAddonUpdateInstallerTests.swift" "$project/Tests/FirestormAddonRemovalTests.swift" \
   -o "$build/CoreTests-$architecture"
 /usr/bin/arch "-$architecture" "$build/CoreTests-$architecture"
