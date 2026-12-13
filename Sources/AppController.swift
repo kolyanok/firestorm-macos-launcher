@@ -630,6 +630,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let controlsEnabled = !busy && !updates.isPreparing
         for b in mutationButtons where b.isEnabled != controlsEnabled { b.isEnabled = controlsEnabled }
         let anyGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false || LauncherCore.gameIsRunning()
+        if !busy, !anyGameIsRunning,
+           status.stringValue == L("Close all running copies of World of Warcraft first.") {
+            log(L("World of Warcraft is no longer running. You can try again."))
+        }
         let managedFullResume = managedVolumeRecord != nil && pausedFullDataRoot != nil
         let fullDataRoot = selected?.root ?? (managedVolumeRecord != nil ? managedDestination : nil)
         let currentGuidance = guidanceRoot == selected?.root && guidanceLocale == locale ? guidanceState : nil

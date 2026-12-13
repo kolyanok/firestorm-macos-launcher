@@ -2,6 +2,7 @@ import Foundation
 
 enum InterfaceTranslations {
     static let russian: [String: String] = [
+        "World of Warcraft is no longer running. You can try again.": "World of Warcraft больше не запущен. Можно повторить попытку.",
         "Report a problem ↗": "Сообщить о проблеме ↗",
         "Realm": "Игровой мир",
         "Players: %@": "Игроков: %@",
