@@ -22,6 +22,7 @@ struct FirestormAddonPackage {
 final class FirestormAddonService {
     static let gameVersion = "12.0.7"
     static let pageSize = 24
+    static let maximumBatchIDs = 100
     private static let cdnHost = "addons.launcher-cdn.firestorm-servers.com"
 
     enum Failure: LocalizedError {
@@ -56,6 +57,34 @@ final class FirestormAddonService {
             .start(Self.makePackageRequest(id: id))
     }
 
+    /// The installed view can resolve its projects without paging the catalog.
+    /// Missing IDs are unsupported projects, rather than an up-to-date result.
+    @discardableResult
+    func list(ids: [Int], completion: @escaping (Result<[FirestormAddon], Error>) -> Void) -> URLSessionDataTask? {
+        do {
+            let request = try Self.makeListByIDsRequest(ids: ids)
+            return FirestormAddonResponse { completion($0.flatMap { data in Result { try Self.decodeListByIDs(data, ids: ids) } }) }
+                .start(request)
+        } catch {
+            DispatchQueue.global(qos: .utility).async { completion(.failure(error)) }
+            return nil
+        }
+    }
+
+    /// The official launcher's update RPC returns the Firestorm revision token,
+    /// not the add-on author's display version from the TOC.
+    @discardableResult
+    func versions(ids: [Int], completion: @escaping (Result<[Int: Int], Error>) -> Void) -> URLSessionDataTask? {
+        do {
+            let request = try Self.makeVersionsRequest(ids: ids)
+            return FirestormAddonResponse { completion($0.flatMap { data in Result { try Self.decodeVersions(data, ids: ids) } }) }
+                .start(request)
+        } catch {
+            DispatchQueue.global(qos: .utility).async { completion(.failure(error)) }
+            return nil
+        }
+    }
+
     static func makeListRequest(search: String, page: Int) -> URLRequest {
         let query = String(search.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
         return FirestormAPI.makeRequest(method: "GetLauncherAddonsList",
@@ -66,9 +95,45 @@ final class FirestormAddonService {
         FirestormAPI.makeRequest(method: "GetLauncherAddonInfos", parameters: [id, gameVersion])
     }
 
+    static func makeListByIDsRequest(ids: [Int]) throws -> URLRequest {
+        FirestormAPI.makeRequest(method: "GetLauncherAddonsByIds", parameters: [gameVersion, try batchIDs(ids)])
+    }
+
+    static func makeVersionsRequest(ids: [Int]) throws -> URLRequest {
+        FirestormAPI.makeRequest(method: "GetLauncherAddonVersions", parameters: [gameVersion, try batchIDs(ids)])
+    }
+
     static func decodeList(_ data: Data) throws -> [FirestormAddon] {
+        try decodeList(data, maximumRows: pageSize, requestedIDs: nil)
+    }
+
+    static func decodeListByIDs(_ data: Data, ids: [Int]) throws -> [FirestormAddon] {
+        let requested = Set(try batchIDs(ids))
+        return try decodeList(data, maximumRows: requested.count, requestedIDs: requested)
+    }
+
+    static func decodeVersions(_ data: Data, ids: [Int]) throws -> [Int: Int] {
+        let requested = Set(try batchIDs(ids))
         let result = try decodeResult(data)
-        guard let rows = result["AddonsList"] as? [Any], rows.count <= pageSize else {
+        guard let rows = result["Versions"] as? [Any], rows.count <= requested.count else {
+            throw Failure.invalidResponse
+        }
+        var versions: [Int: Int] = [:]
+        for candidate in rows {
+            guard let row = candidate as? [String: Any], let id = FirestormAPI.integer(row["ID"]),
+                  requested.contains(id), versions[id] == nil,
+                  let index = FirestormAPI.integer(row["AddonVersionIndex"]),
+                  (1...Int(UInt32.max)).contains(index) else {
+                throw Failure.invalidResponse
+            }
+            versions[id] = index
+        }
+        return versions
+    }
+
+    private static func decodeList(_ data: Data, maximumRows: Int, requestedIDs: Set<Int>?) throws -> [FirestormAddon] {
+        let result = try decodeResult(data)
+        guard let rows = result["AddonsList"] as? [Any], rows.count <= maximumRows else {
             throw Failure.invalidResponse
         }
         var seen = Set<Int>()
@@ -84,6 +149,11 @@ final class FirestormAddonService {
                 author: field(row["Author"], limit: 120) ?? "",
                 downloads: max(0, FirestormAPI.integer(row["DownloadCount"]) ?? 0)
             )
+        }
+        if let requestedIDs {
+            guard items.count == rows.count, items.allSatisfy({ requestedIDs.contains($0.id) }) else {
+                throw Failure.invalidResponse
+            }
         }
         guard rows.isEmpty || !items.isEmpty else { throw Failure.invalidResponse }
         return items
@@ -126,6 +196,13 @@ final class FirestormAddonService {
 
     private static func isValidID(_ id: Int) -> Bool {
         (1...Int(UInt32.max)).contains(id)
+    }
+
+    private static func batchIDs(_ ids: [Int]) throws -> [Int] {
+        guard !ids.isEmpty, ids.count <= maximumBatchIDs, ids.allSatisfy(isValidID) else {
+            throw Failure.invalidResponse
+        }
+        return Array(Set(ids)).sorted()
     }
 
     private static func field(_ value: Any?, limit: Int) -> String? {

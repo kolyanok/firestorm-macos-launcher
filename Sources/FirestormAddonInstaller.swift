@@ -13,6 +13,17 @@ final class FirestormAddonInstaller {
     /// The completion always runs on the main queue.
     func install(_ package: FirestormAddonPackage, in game: GameInstallation,
                  completion: @escaping (Result<[String], Error>) -> Void) {
+        download(package, in: game, updating: false, completion: completion)
+    }
+
+    /// Replaces the owned module set only after the new archive is fully verified.
+    func update(_ package: FirestormAddonPackage, in game: GameInstallation,
+                completion: @escaping (Result<[String], Error>) -> Void) {
+        download(package, in: game, updating: true, completion: completion)
+    }
+
+    private func download(_ package: FirestormAddonPackage, in game: GameInstallation, updating: Bool,
+                          completion: @escaping (Result<[String], Error>) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
             let fm = FileManager.default
             let work = fm.temporaryDirectory.appendingPathComponent("firestorm-addon-" + UUID().uuidString,
@@ -31,7 +42,8 @@ final class FirestormAddonInstaller {
                             let result = Result {
                                 try outcome.get()
                                 return try self.core.withAddonInstallation(game) {
-                                    try Self.installArchive(at: archive, in: game, addonID: package.id)
+                                    if updating { return try Self.updateArchive(at: archive, package: package, in: game) }
+                                    return try Self.installArchive(at: archive, in: game, addonID: package.id, package: package)
                                 }
                             }
                             try? fm.removeItem(at: work)
@@ -51,7 +63,10 @@ final class FirestormAddonInstaller {
 
     /// Only this private staging tree is changed until all entries and all
     /// destination names have been verified. The caller holds the client lock.
-    static func installArchive(at archive: URL, in game: GameInstallation, addonID: Int? = nil) throws -> [String] {
+    static func installArchive(at archive: URL, in game: GameInstallation, addonID: Int? = nil,
+                               package: FirestormAddonPackage? = nil) throws -> [String] {
+        try recoverPendingUpdates(in: game)
+        if let package, let addonID, package.id != addonID { throw changedFolders() }
         let fm = FileManager.default
         let entries = try LauncherUpdateInstaller.addonArchiveEntries(at: archive)
         let names = try moduleNames(in: entries)
@@ -64,11 +79,13 @@ final class FirestormAddonInstaller {
         try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         defer { try? fm.removeItem(at: stage) }
         try extract(entries, from: archive, to: stage)
-        if let addonID {
+        if let addonID = package?.id ?? addonID {
             for name in names {
-                try recordAddonID(addonID, in: stage.appendingPathComponent(name, isDirectory: true))
+                try recordAddonID(addonID, versionIndex: package?.versionIndex,
+                                  in: stage.appendingPathComponent(name, isDirectory: true))
             }
         }
+        if let package { try recordReceipt(package, modules: names, in: stage) }
         try LauncherCore.ensureMutablePath(addons, root: game.root)
         if !fm.fileExists(atPath: addons.path) {
             try fm.createDirectory(at: addons, withIntermediateDirectories: false)
@@ -97,21 +114,349 @@ final class FirestormAddonInstaller {
         return installed
     }
 
-    private static func recordAddonID(_ id: Int, in folder: URL) throws {
+    private struct DirectoryIdentity: Codable, Equatable {
+        let volume: UInt64
+        let file: UInt64
+        let volumeUUID: String?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            guard lhs.file == rhs.file else { return false }
+            // Device numbers can change when a managed APFS image is remounted.
+            if let left = lhs.volumeUUID, let right = rhs.volumeUUID { return left == right }
+            return lhs.volume == rhs.volume
+        }
+    }
+
+    private struct Module: Codable {
+        let name: String
+        let identity: DirectoryIdentity
+    }
+
+    private struct UpdateJournal: Codable {
+        var phase: String
+        let addonsIdentity: DirectoryIdentity
+        let old: [Module]
+        let new: [Module]
+        let receipt: FirestormAddonReceipt
+    }
+
+    /// Tests may inject one failed move. Production moves never replace a path.
+    /// The caller owns the installation lock and has checked that WoW is closed.
+    static func updateArchive(at archive: URL, package: FirestormAddonPackage, in game: GameInstallation,
+                              move: ((URL, URL) throws -> Void)? = nil) throws -> [String] {
+        try recoverPendingUpdates(in: game)
+        let fm = FileManager.default
+        guard let installed = FirestormInstalledAddons.inventory(in: game)[package.id],
+              !installed.folders.isEmpty else {
+            throw LauncherFailure(L("This add-on is no longer installed."))
+        }
+        let status = FirestormAddonUpdates.status(installed: installed, package: package)
+        if status == .newerInstalled {
+            throw LauncherFailure(L("The installed add-on is newer than the catalog version. It was kept."))
+        }
+        if status == .current { return installed.folders.map(\.lastPathComponent).sorted() }
+
+        let interface = game.product.appendingPathComponent("Interface", isDirectory: true)
+        let addons = interface.appendingPathComponent("AddOns", isDirectory: true)
+        try LauncherCore.ensureMutablePath(addons, root: game.root)
+        let parentIdentity = try identity(of: addons)
+        let oldNames = installed.folders.map(\.lastPathComponent).sorted()
+        guard Set(oldNames.map(pathKey)).count == oldNames.count else { throw changedFolders() }
+        let old = try oldNames.map { Module(name: $0, identity: try identity(of: addons.appendingPathComponent($0))) }
+
+        let entries = try LauncherUpdateInstaller.addonArchiveEntries(at: archive)
+        let names = try moduleNames(in: entries)
+        try checkUpdateCollisions(names, owned: oldNames, in: addons)
+        let backupRoot = interface.appendingPathComponent(".firestorm-addon-backups", isDirectory: true)
+        try ensureDirectory(backupRoot, in: game)
+        let transaction = backupRoot.appendingPathComponent("update-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: transaction, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let stage = transaction.appendingPathComponent("new", isDirectory: true)
+        let originals = transaction.appendingPathComponent("original", isDirectory: true)
+        var hasJournal = false
+        do {
+            try fm.createDirectory(at: stage, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try fm.createDirectory(at: originals, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            try extract(entries, from: archive, to: stage)
+            for name in names {
+                try recordAddonID(package.id, versionIndex: package.versionIndex,
+                                  in: stage.appendingPathComponent(name, isDirectory: true))
+            }
+            try recordReceipt(package, modules: names, in: stage)
+            let prepared = try names.map { Module(name: $0, identity: try identity(of: stage.appendingPathComponent($0))) }
+            // Recheck all ownership and directory identities after extraction, before the first move.
+            guard try identity(of: addons) == parentIdentity,
+                  FirestormInstalledAddons.folders(in: game)[package.id]?.map(\.lastPathComponent).sorted() == oldNames else {
+                throw changedFolders()
+            }
+            for module in old {
+                try LauncherCore.ensureMutablePath(addons.appendingPathComponent(module.name), root: game.root)
+                guard try identity(of: addons.appendingPathComponent(module.name)) == module.identity else { throw changedFolders() }
+            }
+            try checkUpdateCollisions(names, owned: oldNames, in: addons)
+            var journal = UpdateJournal(phase: "committing", addonsIdentity: parentIdentity, old: old, new: prepared,
+                                        receipt: FirestormAddonReceipt(package: package, modules: names))
+            try writeJournal(journal, in: transaction)
+            hasJournal = true
+            let move = move ?? moveWithoutReplacing
+            do {
+                for module in old {
+                    try requireParent(addons, identity: parentIdentity, game: game)
+                    let source = addons.appendingPathComponent(module.name)
+                    try LauncherCore.ensureMutablePath(source, root: game.root)
+                    guard try identity(of: source) == module.identity else { throw changedFolders() }
+                    try move(source, originals.appendingPathComponent(module.name))
+                }
+                for module in prepared {
+                    try requireParent(addons, identity: parentIdentity, game: game)
+                    let source = stage.appendingPathComponent(module.name)
+                    guard try identity(of: source) == module.identity else { throw changedFolders() }
+                    try LauncherCore.ensureMutablePath(addons.appendingPathComponent(module.name), root: game.root)
+                    try move(source, addons.appendingPathComponent(module.name))
+                }
+                try requireParent(addons, identity: parentIdentity, game: game)
+                for module in prepared {
+                    guard try identity(of: addons.appendingPathComponent(module.name)) == module.identity else { throw changedFolders() }
+                }
+                journal.phase = "complete"
+                try writeJournal(journal, in: transaction)
+            } catch {
+                do { try rollBack(journal, transaction: transaction, addons: addons, game: game, move: move) }
+                catch { throw recoveryFailure() }
+                throw error
+            }
+            // Old modules and local edits stay in original/. The receipt is published with each new module.
+            return names
+        } catch {
+            if !hasJournal { try? fm.removeItem(at: transaction) }
+            throw error
+        }
+    }
+
+    /// Recover only launcher-owned journals. Never follow a link or overwrite a
+    /// directory changed after the interrupted transaction. Backups are retained.
+    static func recoverPendingUpdates(in game: GameInstallation) throws {
+        let fm = FileManager.default
+        let interface = game.product.appendingPathComponent("Interface", isDirectory: true)
+        let root = interface.appendingPathComponent(".firestorm-addon-backups", isDirectory: true)
+        try LauncherCore.ensureMutablePath(root, root: game.root)
+        guard fm.fileExists(atPath: root.path) else { return }
+        _ = try identity(of: root)
+        let addons = interface.appendingPathComponent("AddOns", isDirectory: true)
+        for name in try fm.contentsOfDirectory(atPath: root.path).sorted() {
+            guard name.hasPrefix("update-"), UUID(uuidString: String(name.dropFirst(7))) != nil else { continue }
+            let transaction = root.appendingPathComponent(name, isDirectory: true)
+            try LauncherCore.ensureMutablePath(transaction, root: game.root)
+            _ = try identity(of: transaction)
+            let journalURL = transaction.appendingPathComponent("journal.json")
+            // A process may stop during preparation, before any installed file was changed.
+            guard fm.fileExists(atPath: journalURL.path) else { continue }
+            let journal: UpdateJournal
+            do {
+                journal = try JSONDecoder().decode(UpdateJournal.self, from: regularData(journalURL, maximum: 262_144))
+                guard validJournal(journal) else { throw recoveryFailure() }
+            } catch { throw recoveryFailure() }
+            guard journal.phase == "committing" else { continue }
+            do { try rollBack(journal, transaction: transaction, addons: addons, game: game) }
+            catch { throw recoveryFailure() }
+        }
+    }
+
+    private static func rollBack(_ journal: UpdateJournal, transaction: URL, addons: URL,
+                                 game: GameInstallation, move: ((URL, URL) throws -> Void)? = nil) throws {
+        let move = move ?? moveWithoutReplacing
+        try LauncherCore.ensureMutablePath(transaction, root: game.root)
+        try LauncherCore.ensureMutablePath(addons, root: game.root)
+        guard validJournal(journal), try identity(of: addons) == journal.addonsIdentity else { throw changedFolders() }
+        let stage = transaction.appendingPathComponent("new", isDirectory: true)
+        let originals = transaction.appendingPathComponent("original", isDirectory: true)
+        _ = try identity(of: stage)
+        _ = try identity(of: originals)
+        // Reset the durable state before rollback, including when publishing
+        // the completion record itself failed after its atomic rename.
+        var pending = journal
+        pending.phase = "committing"
+        try writeJournal(pending, in: transaction)
+        for module in journal.new.reversed() {
+            try requireParent(addons, identity: journal.addonsIdentity, game: game)
+            let current = addons.appendingPathComponent(module.name)
+            let staged = stage.appendingPathComponent(module.name)
+            try LauncherCore.ensureMutablePath(current, root: game.root)
+            let currentID = try optionalIdentity(of: current)
+            let stagedID = try optionalIdentity(of: staged)
+            if currentID == module.identity {
+                guard stagedID == nil else { throw changedFolders() }
+                try move(current, staged)
+            } else {
+                let oldID = journal.old.first { pathKey($0.name) == pathKey(module.name) }?.identity
+                guard stagedID == module.identity, currentID == nil || currentID == oldID else { throw changedFolders() }
+            }
+        }
+        for module in journal.old {
+            try requireParent(addons, identity: journal.addonsIdentity, game: game)
+            let current = addons.appendingPathComponent(module.name)
+            let saved = originals.appendingPathComponent(module.name)
+            try LauncherCore.ensureMutablePath(current, root: game.root)
+            let currentID = try optionalIdentity(of: current)
+            let savedID = try optionalIdentity(of: saved)
+            if savedID == module.identity {
+                guard currentID == nil else { throw changedFolders() }
+                try move(saved, current)
+            } else {
+                guard savedID == nil, currentID == module.identity else { throw changedFolders() }
+            }
+        }
+        var restored = journal
+        try requireParent(addons, identity: journal.addonsIdentity, game: game)
+        restored.phase = "rolledBack"
+        try writeJournal(restored, in: transaction)
+    }
+
+    private static func validJournal(_ journal: UpdateJournal) -> Bool {
+        let phases = ["committing", "complete", "rolledBack"]
+        guard phases.contains(journal.phase), journal.receipt.isValid,
+              !journal.old.isEmpty, !journal.new.isEmpty, journal.old.count <= 512, journal.new.count <= 512,
+              journal.new.map(\.name).sorted() == journal.receipt.modules.sorted() else { return false }
+        for modules in [journal.old, journal.new] {
+            let names = modules.map(\.name)
+            guard names.allSatisfy(validModuleName), Set(names.map(pathKey)).count == names.count else { return false }
+        }
+        return true
+    }
+
+    private static func validModuleName(_ name: String) -> Bool {
+        !name.isEmpty && name.utf8.count <= 255 && !name.hasPrefix(".") && !name.contains("/") &&
+            !name.contains("\\") && !name.contains(":") && !name.utf8.contains(0)
+    }
+
+    private static func writeJournal(_ journal: UpdateJournal, in transaction: URL) throws {
+        let data = try JSONEncoder().encode(journal)
+        guard data.count <= 262_144, validJournal(journal) else { throw recoveryFailure() }
+        let url = transaction.appendingPathComponent("journal.json")
+        try data.write(to: url, options: .atomic)
+        let file = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW, 0)
+        guard file >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(file) }
+        guard fsync(file) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let directory = Darwin.open(transaction.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, 0)
+        guard directory >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(directory) }
+        guard fsync(directory) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+    }
+
+    private static func recordReceipt(_ package: FirestormAddonPackage, modules: [String], in stage: URL) throws {
+        let receipt = FirestormAddonReceipt(package: package, modules: modules)
+        guard receipt.isValid else { throw changedFolders() }
+        let data = try receipt.encoded()
+        for module in modules {
+            try data.write(to: stage.appendingPathComponent(module).appendingPathComponent(FirestormAddonReceipt.filename),
+                           options: .atomic)
+        }
+    }
+
+    private static func ensureDirectory(_ url: URL, in game: GameInstallation) throws {
+        try LauncherCore.ensureMutablePath(url, root: game.root)
+        if FileManager.default.fileExists(atPath: url.path) { _ = try identity(of: url) }
+        else { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
+    }
+
+    private static func requireParent(_ addons: URL, identity expected: DirectoryIdentity,
+                                      game: GameInstallation) throws {
+        try LauncherCore.ensureMutablePath(addons, root: game.root)
+        guard try identity(of: addons) == expected else { throw changedFolders() }
+    }
+
+    private static func identity(of url: URL) throws -> DirectoryIdentity {
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW, 0)
+        guard descriptor >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        defer { close(descriptor) }
+        var attributes = stat()
+        guard fstat(descriptor, &attributes) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let volumeUUID = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+        return DirectoryIdentity(volume: UInt64(bitPattern: Int64(attributes.st_dev)), file: UInt64(attributes.st_ino),
+                                 volumeUUID: volumeUUID)
+    }
+
+    private static func optionalIdentity(of url: URL) throws -> DirectoryIdentity? {
+        var attributes = stat()
+        if lstat(url.path, &attributes) != 0 {
+            if errno == ENOENT { return nil }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        return try identity(of: url)
+    }
+
+    private static func regularData(_ url: URL, maximum: Int) throws -> Data {
+        let descriptor = Darwin.open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0)
+        guard descriptor >= 0 else { throw recoveryFailure() }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var attributes = stat()
+        guard fstat(descriptor, &attributes) == 0, attributes.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              attributes.st_size >= 0, attributes.st_size <= maximum else { throw recoveryFailure() }
+        let data = try handle.read(upToCount: maximum + 1) ?? Data()
+        guard data.count <= maximum else { throw recoveryFailure() }
+        return data
+    }
+
+    private static func checkUpdateCollisions(_ names: [String], owned: [String], in addons: URL) throws {
+        let old = Set(owned)
+        for existing in try FileManager.default.contentsOfDirectory(atPath: addons.path) {
+            if names.contains(where: { pathKey($0) == pathKey(existing) }), !old.contains(existing) {
+                throw LauncherFailure(LF("The add-on folder %@ belongs to another installation and was kept.", existing))
+            }
+        }
+    }
+
+    private static func changedFolders() -> LauncherFailure {
+        LauncherFailure(L("The add-on folders changed. Review them and try again."))
+    }
+
+    private static func recoveryFailure() -> LauncherFailure {
+        LauncherFailure(L("The interrupted add-on update could not be restored. Check Interface/.firestorm-addon-backups and AddOns before retrying."))
+    }
+
+    private static func recordAddonID(_ id: Int, versionIndex: Int? = nil, in folder: URL) throws {
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
         let tocs = files.filter { FirestormInstalledAddons.isTOC($0.lastPathComponent, for: folder.lastPathComponent) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         var knownIDs = Set<Int>()
         var stampTarget: (URL, Data)?
+        var originals: [(URL, Data)] = []
         let prefix = Data("## X-Firestorm-AddonID: \(id)\n".utf8)
         for toc in tocs {
             guard let size = try toc.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   size <= FirestormInstalledAddons.maxTOCBytes else { continue }
             let data = try Data(contentsOf: toc)
+            originals.append((toc, data))
             knownIDs.formUnion(FirestormInstalledAddons.parseProjectIDs(String(decoding: data, as: UTF8.self)))
             if stampTarget == nil && data.count <= FirestormInstalledAddons.maxTOCBytes - prefix.count {
                 stampTarget = (toc, data)
             }
+        }
+        if let versionIndex {
+            guard originals.count == tocs.count, !originals.isEmpty,
+                  knownIDs.isEmpty || knownIDs == [id] else {
+                throw LauncherFailure(L("The archive contains conflicting or unreadable add-on identification."))
+            }
+            for (url, original) in originals {
+                let bom = original.starts(with: [0xef, 0xbb, 0xbf])
+                let content = bom ? original.dropFirst(3) : original[...]
+                guard let text = String(data: Data(content), encoding: .utf8) else { throw corruptArchive() }
+                let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                    .components(separatedBy: "\n").filter { line in
+                        let field = line.trimmingCharacters(in: .whitespaces)
+                        guard field.hasPrefix("##"), let colon = field.firstIndex(of: ":") else { return true }
+                        let key = field[field.index(field.startIndex, offsetBy: 2)..<colon]
+                            .trimmingCharacters(in: .whitespaces).lowercased()
+                        return key != "x-firestorm-addonid" && key != "x-firestorm-version"
+                    }
+                var stamped = bom ? Data([0xef, 0xbb, 0xbf]) : Data()
+                stamped.append(Data("## X-Firestorm-AddonID: \(id)\n## X-Firestorm-Version: \(versionIndex)\n".utf8))
+                stamped.append(Data(lines.joined(separator: "\n").utf8))
+                guard stamped.count <= FirestormInstalledAddons.maxTOCBytes else { throw corruptArchive() }
+                try stamped.write(to: url, options: .atomic)
+            }
+            return
         }
         if knownIDs == [id] { return }
         guard knownIDs.isEmpty, let (url, original) = stampTarget else {

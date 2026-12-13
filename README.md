@@ -35,12 +35,14 @@ Before unplugging the drive, close WoW, pause downloads, and eject it in Finder.
 ## Using the launcher
 
 - **Game:** install, select a client, choose the game language, download data and play.
-- **Add-ons:** search Firestorm's Midnight catalog, install packages and remove installed add-ons.
+- **Add-ons:** search Firestorm's Midnight catalog, install packages, check installed versions, update one or all available add-ons, and remove them.
 - **News:** official announcements, news and Midnight fixes.
 - **Help:** sign-in, first launch, external drives and troubleshooting.
 - **Manage…:** verify or repair the client, create a separate copy, restore a backup, open logs, copy diagnostics and remove the client.
 
 The interface supports English and Russian; **Interface language** is separate from the game language. Account credentials are entered only in WoW.
+
+Add-on updates keep settings in `WTF` and back up replaced files. Unrecognized versions require an explicit catalog reinstall and are excluded from **Update all**. See [add-on updates](docs/addon-updates.md).
 
 **Remove client…** asks for confirmation and moves the selected game folder—or the entire launcher-created APFS image—to the Trash, including changed and added files. Empty the Trash to reclaim space.
 
