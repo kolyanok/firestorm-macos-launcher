@@ -175,6 +175,12 @@ struct CoreTests {
             assertions += try FirestormAddonUpdatesTests.run()
             assertions += try FirestormAddonUpdateInstallerTests.run()
             assertions += try FirestormAddonRemovalTests.run()
+            assertions += try FirestormAddonBackupsTests.run()
+            assertions += try AddonUpdateMonitorTests.run()
+            assertions += try DownloadPreferencesTests.run()
+            assertions += try LauncherStorageTests.run()
+            assertions += try LauncherClientTransferTests.run()
+            assertions += try LauncherDiagnosticExportTests.run()
             try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: temporary) }
             let fixture = try Fixture(temporary.appendingPathComponent("Primary"))

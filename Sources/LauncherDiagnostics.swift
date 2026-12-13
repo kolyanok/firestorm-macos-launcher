@@ -33,6 +33,9 @@ struct LauncherDiagnostics {
         case removeClient = "Remove client"
         case installAddon = "Install add-on"
         case updateAddon = "Update add-on"
+        case restoreAddon = "Restore add-on backup"
+        case transferClient = "Move game client"
+        case exportDiagnostics = "Export diagnostics"
         case removeAddon = "Remove add-on"
     }
 

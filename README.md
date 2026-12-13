@@ -28,6 +28,8 @@ The launcher offers an optional full download for starter clients. Choose **Down
 - **Pause** keeps progress. Resume with the same installation and game language, including after restarting the launcher.
 - Preloading reduces streaming pauses. Small platform-specific assets and later updates may still download.
 
+Use **Manage… → Download settings…** to limit game-download speed. The displayed speed uses a short recent window; estimated time covers downloading, with checking and installation shown separately.
+
 **External SSD:** select a new installation location on the drive. If its filesystem does not support APFS cloning, the launcher creates a growing APFS image beside the chosen location. It does not format the SSD or move an existing client automatically. Both the image and its backing drive need enough free space.
 
 Before unplugging the drive, close WoW, pause downloads, and eject it in Finder. If it disconnects, reconnect it and use **Retry volume**.
@@ -35,10 +37,10 @@ Before unplugging the drive, close WoW, pause downloads, and eject it in Finder.
 ## Using the launcher
 
 - **Game:** install, select a client, choose the game language, download data and play.
-- **Add-ons:** search Firestorm's Midnight catalog, install packages, check installed versions, update one or all available add-ons, and remove them.
+- **Add-ons:** search Firestorm's Midnight catalog, install packages, check versions, update one or all add-ons, restore a previous version, and remove them. A sidebar count shows available updates.
 - **News:** official announcements, news and Midnight fixes.
 - **Help:** sign-in, first launch, external drives and troubleshooting.
-- **Manage…:** verify or repair the client, create a separate copy, restore a backup, open logs, copy diagnostics and remove the client.
+- **Manage…:** verify or repair, move the client, inspect storage, change download settings, restore backups, open logs, export diagnostics and remove the client.
 
 The interface supports English and Russian; **Interface language** is separate from the game language. Account credentials are entered only in WoW.
 
@@ -55,6 +57,8 @@ The launcher stays pinned to the supported game build; a launcher update does no
 For a problem, try **Manage… → Verify**, then **Logs** or **Copy diagnostics**. Use **Report a problem ↗** in the launcher, or [open a GitHub issue](https://github.com/kolyanok/firestorm-macos-launcher/issues/new). Include what happened and copied diagnostics. Review raw logs before sharing; they may contain local paths.
 
 Further details: [Getting started](docs/getting-started.md) · [Full downloads and external drives](docs/full-data-download.md) · [Launcher updates](docs/launcher-updates.md) · [News APIs](docs/official-news-api.md).
+
+[Convenience tools](docs/convenience-tools.md) covers moving a client, storage figures, add-on rollback, download limits and diagnostic ZIPs.
 
 ## Build from source
 
