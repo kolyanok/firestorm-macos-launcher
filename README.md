@@ -54,7 +54,7 @@ Use **About launcher → Check for updates…**, or let the launcher check autom
 
 The launcher stays pinned to the supported game build; a launcher update does not automatically upgrade WoW to a different build.
 
-For a problem, try **Manage… → Verify**, then **Logs** or **Copy diagnostics**. Use **Report a problem ↗** in the launcher, or [open a GitHub issue](https://github.com/kolyanok/firestorm-macos-launcher/issues/new). Include what happened and copied diagnostics. Review raw logs before sharing; they may contain local paths.
+See [known issues and workarounds](TODO.md). For a problem, try **Manage… → Verify**, then **Logs** or **Copy diagnostics**. Use **Report a problem ↗** in the launcher, or [open a GitHub issue](https://github.com/kolyanok/firestorm-macos-launcher/issues/new). Include what happened and copied diagnostics. Review raw logs before sharing; they may contain local paths.
 
 Further details: [Getting started](docs/getting-started.md) · [Full downloads and external drives](docs/full-data-download.md) · [Launcher updates](docs/launcher-updates.md) · [News APIs](docs/official-news-api.md).
 
