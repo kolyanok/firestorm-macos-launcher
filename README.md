@@ -48,6 +48,10 @@ Add-on updates keep settings in `WTF` and back up replaced files. Unrecognized v
 
 **Remove client…** asks for confirmation and moves the selected game folder—or the entire launcher-created APFS image—to the Trash, including changed and added files. Empty the Trash to reclaim space.
 
+## Known limitations
+
+On macOS, you can buy Firestorm Points only on the [Firestorm website](https://firestorm-servers.com/account/points). In-game purchases of points are unavailable because FS Browser and the in-game shop patches have not been ported to macOS.
+
 ## Updates and support
 
 Use **About launcher → Check for updates…**, or let the launcher check automatically. Updates replace the launcher app and preserve installed games, settings and add-ons. If the updater cannot connect to GitHub, quit the launcher and replace the app manually from the latest release.

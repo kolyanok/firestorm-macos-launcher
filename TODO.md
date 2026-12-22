@@ -18,6 +18,10 @@
 
   **Workaround** — Switch to **Game** to see the result.
 
+## Known limitations
+
+On macOS, you can buy Firestorm Points only on the [Firestorm website](https://firestorm-servers.com/account/points). In-game purchases of points are unavailable because FS Browser and the in-game shop patches have not been ported to macOS.
+
 ## Improvements
 
 ### Language packs
