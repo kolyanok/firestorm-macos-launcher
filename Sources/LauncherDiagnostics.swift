@@ -1,6 +1,15 @@
 import Foundation
 
 struct LauncherDiagnostics {
+    /// Session logs belong to this client even when a previous download has a persistent log.
+    static func gameLogFolder(for game: GameInstallation) -> URL? {
+        let folder = game.logs
+        guard (try? LauncherCore.ensureMutablePath(folder, root: game.root)) != nil,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: folder.path),
+              attributes[.type] as? FileAttributeType == .typeDirectory else { return nil }
+        return folder
+    }
+
     enum RealmStatus: String {
         case notLoaded = "Not checked"
         case checking = "Checking"

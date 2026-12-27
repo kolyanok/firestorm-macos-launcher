@@ -175,6 +175,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return nil
         }
         updates.preparationChanged = { [weak self] in self?.updateButtons() }
+        updates.showGamePane = { [weak self] in
+            guard let self else { return }
+            self.activePane = .game
+            self.displayPane()
+        }
         buildWindow()
         let savedManagedVolume = UserDefaults.standard.data(forKey: Self.managedVolumePreference)
         if let savedManagedVolume {
@@ -615,7 +620,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         path.toolTip = path.stringValue
         if managedVolumeUnavailable, let record = managedVolumeRecord {
             if FileManager.default.fileExists(atPath: record.imageURL.path) {
-                detail.stringValue = L("The drive and game image are available, but the APFS game volume could not be mounted. Click Play or Verify to retry, or open Logs for details. The image is kept.")
+                detail.stringValue = L("The drive and game image are available, but the APFS game volume could not be mounted. Click Play or Verify to retry, or open the APFS volume log for details. The image is kept.")
             } else if FileManager.default.fileExists(atPath: record.backingDirectory.path) {
                 detail.stringValue = L("The drive is available, but the saved game image is missing. Restore the image or choose another client. No replacement image will be created automatically.")
             } else {
@@ -686,6 +691,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item(L("Reset cache"), #selector(clearCache))
         menu.addItem(.separator())
         item(L("Logs"), #selector(openLogs))
+        item(L("Download log"), #selector(openDownloadLog))
+        item(L("APFS volume log"), #selector(revealVolumeOperationLog))
         item(L("Copy diagnostics"), #selector(copyDiagnostics))
         item(L("Export diagnostics…"), #selector(exportDiagnostics))
         item(L("Storage details…"), #selector(showStorageDetails))
@@ -700,7 +707,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let action = menuItem.action else { return true }
-        if [#selector(openLogs), #selector(copyDiagnostics), #selector(reportIssue), #selector(showHelp), #selector(openSite),
+        if [#selector(openLogs), #selector(openDownloadLog), #selector(revealVolumeOperationLog),
+            #selector(copyDiagnostics), #selector(reportIssue), #selector(showHelp), #selector(openSite),
             #selector(showStorageDetails), #selector(showDownloadSettings)].contains(action) { return window.attachedSheet == nil }
         if action == #selector(exportDiagnostics) { return !exportingDiagnostics && window.attachedSheet == nil }
         let managedActions = [#selector(choose), #selector(chooseInstallLocation), #selector(openFolder),
@@ -1071,7 +1079,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     @discardableResult
     private func offerFullDataIfNeeded(launchAfterDeclining: Bool = false) -> Bool {
-        guard activePane == .game || launchAfterDeclining,
+        guard launchAfterDeclining || (activePane == .game && !updates.isShowingManualCheck),
               let selected, guidanceRoot == selected.root, guidanceLocale == locale,
               let state = guidanceState else { return false }
         let context = LauncherGuidance.OfferContext(
@@ -1732,7 +1740,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                     if !lostCurrentMount {
                         self.detail.stringValue = token.isCancelled
                             ? L("Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.")
-                            : L("Downloaded parts are saved. Use Logs or Copy diagnostics for details, then resume with the same game language.")
+                            : L("Downloaded parts are saved. Use Download log or Copy diagnostics for details, then resume with the same game language.")
                     }
                     if self.gameProcess?.isRunning == true || self.game?.isTerminated == false || LauncherCore.gameIsRunning() {
                         self.detail.stringValue += "\n" + L("Close all running copies of World of Warcraft first.")
@@ -2074,69 +2082,80 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         else if let selected { NSWorkspace.shared.open(selected.root) }
     }
     @objc private func openLogs() {
-        if preparingVolume || (managedVolumeRecord != nil && selected == nil) {
-            revealVolumeOperationLog()
-            return
-        }
-        if let record = managedVolumeRecord {
-            let expectedRoot = selected?.root
-            DispatchQueue.global(qos: .utility).async {
-                let mounted = Self.managedMountIsAvailable(record)
-                DispatchQueue.main.async {
-                    guard self.managedVolumeRecord == record, self.selected?.root == expectedRoot else { return }
-                    if mounted { self.openAvailableLogs() }
-                    else {
-                        if !self.busy { self.markManagedVolumeUnavailable() }
-                        self.revealVolumeOperationLog()
-                    }
-                }
+        // Manage and Help both lead to the selected game's session logs.
+        withMountedLogAccess {
+            guard let selected = self.selected else {
+                self.showLogNotice(L("Install or locate a game client first. For installation details, choose Manage → Download log."))
+                return
             }
-            return
-        }
-        openAvailableLogs()
-    }
-
-    private func revealVolumeOperationLog() {
-        if !preparingVolume, let root = fullDownloadDiagnosticRoot {
-            let fullDownloadLog = FullDownloadTrace.logURL(for: root)
-            if FileManager.default.fileExists(atPath: fullDownloadLog.path) {
-                NSWorkspace.shared.activateFileViewerSelecting([fullDownloadLog])
+            guard let folder = LauncherDiagnostics.gameLogFolder(for: selected),
+                  NSWorkspace.shared.open(folder) else {
+                self.showLogNotice(L("Could not open _midnight_/Logs. Launch the game once to create the folder, then try again."))
                 return
             }
         }
-        if FileManager.default.fileExists(atPath: volumeDiagnostics.logURL.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([volumeDiagnostics.logURL])
-        } else {
-            log(L("The volume operation log is not available yet. Use Copy diagnostics to share the current status."))
+    }
+
+    @objc private func openDownloadLog() {
+        // The local copy stays accessible when the external drive is offline.
+        if pendingInstallDestination == nil, let root = fullDownloadDiagnosticRoot,
+           revealLogFile(FullDownloadTrace.logURL(for: root)) { return }
+        withMountedLogAccess {
+            if let target = self.pendingInstallDestination {
+                let stage = CleanInstaller.stagingDirectory(for: target)
+                if self.revealLogFile(stage.appendingPathComponent("downloads/download.log")) { return }
+            } else if let game = self.selected, let folder = LauncherDiagnostics.gameLogFolder(for: game),
+                      self.revealLogFile(folder.appendingPathComponent("full-download.log")) { return }
+            self.showLogNotice(L("No download log has been created yet."))
         }
     }
 
-    private func openAvailableLogs() {
-        if let target = pendingInstallDestination {
-            let downloads = CleanInstaller.stagingDirectory(for:target).appendingPathComponent("downloads",isDirectory:true)
-            let log = downloads.appendingPathComponent("download.log")
-            if FileManager.default.fileExists(atPath:log.path) { NSWorkspace.shared.activateFileViewerSelecting([log]) }
-            else if FileManager.default.fileExists(atPath:downloads.path) { NSWorkspace.shared.open(downloads) }
-            else { self.log(L("No download log has been created yet.")) }
-            return
-        }
-        guard let selected else { return }
-        let persistentLog = FullDownloadTrace.logURL(for: selected.root)
-        if FileManager.default.fileExists(atPath: persistentLog.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([persistentLog])
-            return
-        }
-        let fullDownloadLog = selected.logs.appendingPathComponent("full-download.log")
-        if FileManager.default.fileExists(atPath: fullDownloadLog.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([fullDownloadLog])
-        } else if FileManager.default.fileExists(atPath: selected.logs.path) {
-            NSWorkspace.shared.open(selected.logs)
-        } else if managedVolumeRecord != nil {
-            revealVolumeOperationLog()
-        } else {
-            log(L("No download log has been created yet."))
+    @objc private func revealVolumeOperationLog() {
+        if !revealLogFile(volumeDiagnostics.logURL) {
+            showLogNotice(L("The volume operation log is not available yet. Use Copy diagnostics to share the current status."))
         }
     }
+
+    private func revealLogFile(_ url: URL) -> Bool {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              attributes[.type] as? FileAttributeType == .typeRegular else { return false }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+        return true
+    }
+
+    private func showLogNotice(_ message: String) {
+        // The game status line is hidden on the Help tab.
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = L("Logs")
+        alert.informativeText = message
+        alert.addButton(withTitle: L("OK"))
+        alert.beginSheetModal(for: window)
+    }
+
+    private func withMountedLogAccess(_ action: @escaping () -> Void) {
+        guard !preparingVolume else {
+            showLogNotice(L("The game volume is being prepared. Try again shortly or choose Manage → APFS volume log."))
+            return
+        }
+        guard let record = managedVolumeRecord else { action(); return }
+        let expectedRoot = selected?.root
+        let pending = pendingInstallDestination
+        DispatchQueue.global(qos: .utility).async {
+            let mounted = Self.managedMountIsAvailable(record)
+            DispatchQueue.main.async {
+                guard self.managedVolumeRecord == record, self.selected?.root == expectedRoot,
+                      self.pendingInstallDestination == pending, !self.preparingVolume else { return }
+                guard mounted else {
+                    if !self.busy { self.markManagedVolumeUnavailable() }
+                    self.showLogNotice(L("The game volume is unavailable. Reconnect the drive and click Verify, or choose Manage → APFS volume log."))
+                    return
+                }
+                action()
+            }
+        }
+    }
+
     @objc private func clearCache() {
         guard let selected,!LauncherCore.gameIsRunning() else { log(L("Close World of Warcraft first."),error:true); return }
         let cache = selected.product.appendingPathComponent("Cache")

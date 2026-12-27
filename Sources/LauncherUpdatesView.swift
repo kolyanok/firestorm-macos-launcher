@@ -40,6 +40,8 @@ final class LauncherUpdatesView: NSView {
     var downloadUnavailableReason: (() -> String?)?
     var installationUnavailableReason: (() -> String?)?
     var preparationChanged: (() -> Void)?
+    var showGamePane: (() -> Void)?
+    var isShowingManualCheck: Bool { manualCheck && !isHidden }
 
     init(service: LauncherUpdateService = LauncherUpdateService(),
          currentVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") {
@@ -121,7 +123,12 @@ final class LauncherUpdatesView: NSView {
 
     func checkForUpdates(manual: Bool = true) {
         guard !checking, !downloading, !isPreparing, archiveURL == nil else {
-            if manual { reveal() }
+            guard manual else { return }
+            // Promote a silent startup check instead of submitting a second
+            // request. Its completion must now report errors and "up to date".
+            manualCheck = true
+            render()
+            revealManualCheck()
             return
         }
         generation = UUID()
@@ -132,7 +139,7 @@ final class LauncherUpdatesView: NSView {
         noticeIsError = false
         lastCheckAt = Date()
         render()
-        if manual { reveal() }
+        if manual { revealManualCheck() }
         checkRequest = service.check(currentVersion: currentVersion) { [weak self] result in
             Task { @MainActor [weak self] in
                 guard let self, self.generation == requestedGeneration else { return }
@@ -141,11 +148,11 @@ final class LauncherUpdatesView: NSView {
                 switch result {
                 case .success(let release):
                     self.release = release
-                    if manual && release == nil {
+                    if self.manualCheck && release == nil {
                         self.notice = .current
                     }
                 case .failure(let error):
-                    if manual {
+                    if self.manualCheck {
                         self.notice = .checkFailed(error)
                         self.noticeIsError = true
                     }
@@ -153,6 +160,14 @@ final class LauncherUpdatesView: NSView {
                 self.render()
             }
         }
+    }
+
+    private func revealManualCheck() {
+        // Only the user's action changes tabs. Completing a request should
+        // never pull them back if they have since navigated elsewhere.
+        showGamePane?()
+        window?.contentView?.layoutSubtreeIfNeeded()
+        reveal()
     }
 
     private func reveal() {

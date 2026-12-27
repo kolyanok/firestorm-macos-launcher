@@ -8,6 +8,7 @@ private struct LauncherUpdateTestFailure: Error, CustomStringConvertible {
 /// Synthetic GitHub metadata and private temporary files only. These checks
 /// never download an update, install an app, or launch a replacement helper.
 enum LauncherUpdateTests {
+    @MainActor
     static func run() throws -> Int {
         var checks = 0
         func expect(_ condition: @autoclosure () throws -> Bool, _ message: String) throws {
@@ -53,6 +54,7 @@ enum LauncherUpdateTests {
             "tag_name": "v1.2.0", "name": "Launcher 1.2.0", "draft": false, "prerelease": false,
             "html_url": releaseURL, "assets": [asset],
         ]
+        checks += try LauncherUpdatePanelTests.run(release: JSONSerialization.data(withJSONObject: metadata))
         func decode(_ object: [String: Any], current: String = "1.1.9") throws -> LauncherUpdateRelease? {
             try LauncherUpdateService.decodeRelease(JSONSerialization.data(withJSONObject: object), currentVersion: current)
         }

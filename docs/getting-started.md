@@ -33,6 +33,6 @@ The launcher checks live WoW executable processes, including copies that have no
 
 Keep the drive connected during downloads and gameplay. Before disconnecting it, close WoW, pause downloads and eject the drive in Finder. Reconnect it and use **Retry volume** or resume the saved download.
 
-Use **Manage… → Verify** or **Repair client** when appropriate. **Manage… → Logs** and **Copy diagnostics** remain reachable while a download runs. The same troubleshooting shortcuts are available under Help. **Report a problem ↗** opens a new issue in the launcher’s GitHub repository; attach copied diagnostics and describe what happened. No issue is submitted automatically.
+Use **Manage… → Verify** or **Repair client** when appropriate. **Manage… → Logs** and **Help → Logs** open the selected game's `_midnight_/Logs` folder. Run the game once if the folder is missing. Use **Manage… → Download log** during installation or a full download. Choose **Manage… → APFS volume log** for drive issues. **Copy diagnostics** remains available during downloads. **Report a problem ↗** opens a new issue in the launcher’s GitHub repository; attach copied diagnostics and describe what happened. No issue is submitted automatically.
 
 The guidance tests use temporary metadata fixtures; UI checks use an isolated preview with synthetic client states. They do not download 130 GB, launch WoW or modify an actual game installation.

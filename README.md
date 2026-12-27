@@ -54,11 +54,13 @@ On macOS, you can buy Firestorm Points only on the [Firestorm website](https://f
 
 ## Updates and support
 
-Use **About launcher → Check for updates…**, or let the launcher check automatically. Updates replace the launcher app and preserve installed games, settings and add-ons. If the updater cannot connect to GitHub, quit the launcher and replace the app manually from the latest release.
+Choose **About launcher → Check for updates…** from any tab to see progress and the result on **Game**. Background checks leave the selected tab alone. Updates replace the launcher app and preserve installed games, settings and add-ons. If the updater cannot connect to GitHub, quit the launcher and replace the app manually from the latest release.
 
 The launcher stays pinned to the supported game build; a launcher update does not automatically upgrade WoW to a different build.
 
-See [known issues and workarounds](TODO.md). For a problem, try **Manage… → Verify**, then **Logs** or **Copy diagnostics**. Use **Report a problem ↗** in the launcher, or [open a GitHub issue](https://github.com/kolyanok/firestorm-macos-launcher/issues/new). Include what happened and copied diagnostics. Review raw logs before sharing; they may contain local paths.
+**Manage… → Logs** opens the selected game's `_midnight_/Logs` folder. For installation or drive problems, choose **Download log** or **APFS volume log** in the same menu.
+
+See [known limitations and planned improvements](TODO.md). Use **Report a problem ↗** in the launcher, or [open a GitHub issue](https://github.com/kolyanok/firestorm-macos-launcher/issues/new). Include what happened and copied diagnostics. Review raw logs before sharing; they may contain local paths.
 
 Further details: [Getting started](docs/getting-started.md) · [Full downloads and external drives](docs/full-data-download.md) · [Launcher updates](docs/launcher-updates.md) · [News APIs](docs/official-news-api.md).
 
