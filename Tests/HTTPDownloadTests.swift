@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Exercises real URLSession delegate callbacks and partial files without a CDN.
 enum HTTPDownloadTests {
@@ -67,6 +68,69 @@ enum HTTPDownloadTests {
         let completed = try Data(contentsOf: destination)
         try expect(completed == payload, "Resume publishes byte-exact complete data")
         try expect(!files.fileExists(atPath: part.path), "Successful completion moves away the partial file")
+
+        // Same pinned file, two independent hosts. A partial left by either
+        // source must be usable after a route change, including a restart.
+        let mirror = URL(string: "http://mirror.firestorm-test.invalid/client-data")!
+        let transfer = FullDownloadPlan.Transfer(part: .init(file: "client-data", size: Int64(payload.count),
+            md5: Insecure.MD5.hash(data: payload).map { String(format: "%02x", $0) }.joined(), files: 0, content: 0),
+            url: url, russianMirror: mirror)
+        var transport = FullClientDownloader.Transport(preferRussianMirror: true, sessionConfiguration: configuration)
+        var retries = 0
+        var observedRoutes = [Bool]()
+        func fetch(_ target: URL, cancellation: InstallCancellation = InstallCancellation(),
+                   report: @escaping (Int64) -> Void = { _ in }) throws {
+            try transport.fetch(transfer, to: target, cancellation: cancellation, trace: nil, index: 0, count: 1,
+                                retry: { retries += 1 }) { received, usingMirror in
+                if observedRoutes.last != usingMirror { observedRoutes.append(usingMirror) }
+                report(received)
+            }
+        }
+        let routed = folder.appendingPathComponent("routed")
+        let range = "bytes=\(saved.count)-\(payload.count - 1)"
+        for reply in [Stub.MirrorReply.success, .timeout, .interrupted, .truncated, .badRange, .ignoreRange, .rejectRange, .corrupt] {
+            Stub.configure(payload: payload, stopAfterFirstChunk: false, chunkSize: firstChunk, mirror: reply)
+            transport.preferRussianMirror = true
+            retries = 0
+            observedRoutes = []
+            try saved.write(to: routed.appendingPathExtension("part"))
+            try fetch(routed)
+            let downloaded = try Data(contentsOf: routed)
+            try expect(downloaded == payload, "Only verified content accepted after mirror reply \(reply)")
+            try files.removeItem(at: routed)
+            try expect(observedRoutes == (reply == .success ? [true] : [true, false]),
+                       "Progress identifies the active source, including fallback")
+            if reply == .success {
+                try expect(Stub.urls == [mirror] && Stub.requests == [range] && retries == 0,
+                           "A working RU mirror resumes directly from the saved prefix")
+            } else {
+                let offset = reply == .corrupt ? 0 : saved.count + ((reply == .interrupted || reply == .truncated) ? firstChunk : 0)
+                let fallback = "bytes=\(offset)-\(payload.count - 1)"
+                let expectedURLs = reply == .interrupted ? [mirror, mirror, url] : [mirror, url]
+                let expectedRanges = reply == .interrupted ? [range, fallback, fallback] : [range, fallback]
+                try expect(Stub.urls == expectedURLs && Stub.requests == expectedRanges && retries == 1,
+                           "Incorrect fallback after \(reply). Expected \(expectedRanges), got \(Stub.requests)")
+            }
+        }
+        Stub.configure(payload: payload, stopAfterFirstChunk: false, chunkSize: firstChunk)
+        try fetch(routed)
+        try expect(Stub.urls == [url], "After a failed mirror, subsequent parts stay on the primary CDN")
+        try files.removeItem(at: routed)
+        transport.preferRussianMirror = true
+        retries = 0
+        Stub.configure(payload: payload, stopAfterFirstChunk: false, chunkSize: firstChunk)
+        let token = InstallCancellation()
+        var pausedMirror = false
+        do {
+            try fetch(routed, cancellation: token) { if $0 > 0 { token.cancel() } }
+        } catch where token.isCancelled { pausedMirror = true }
+        try expect(pausedMirror && Stub.urls == [mirror] && retries == 0 && transport.preferRussianMirror,
+                   "A pause does not trigger a route change or a second request")
+        let missing = folder.appendingPathComponent("missing/client-data")
+        var localFailure = false
+        do { try fetch(missing) } catch { localFailure = true }
+        try expect(localFailure && Stub.urls == [mirror] && retries == 0 && transport.preferRussianMirror,
+                   "An unavailable destination stops before any retry")
 
         // Cancellation can race with task creation. InstallCancellation.attach
         // must cancel a task even if cancel() ran before the task was attached.
@@ -196,42 +260,66 @@ enum HTTPDownloadTests {
     }
 
     private final class Stub: URLProtocol, @unchecked Sendable {
+        enum MirrorReply { case success, timeout, interrupted, truncated, badRange, ignoreRange, rejectRange, corrupt }
         private final class State: @unchecked Sendable {
             let lock = NSLock()
             var payload = Data()
             var pause = false
             var chunkSize = 0
             var requests = [String]()
+            var urls = [URL]()
+            var mirror = MirrorReply.success
         }
         private static let state = State()
         static var requests: [String] {
             state.lock.lock(); defer { state.lock.unlock() }; return state.requests
         }
-        static func configure(payload: Data, stopAfterFirstChunk: Bool, chunkSize: Int) {
+        static var urls: [URL] {
+            state.lock.lock(); defer { state.lock.unlock() }; return state.urls
+        }
+        static func configure(payload: Data, stopAfterFirstChunk: Bool, chunkSize: Int,
+                              mirror: MirrorReply = .success) {
             state.lock.lock(); defer { state.lock.unlock() }
             state.payload = payload; state.pause = stopAfterFirstChunk; state.chunkSize = chunkSize
-            state.requests = []
+            state.requests = []; state.urls = []; state.mirror = mirror
         }
         static func reset() { configure(payload: Data(), stopAfterFirstChunk: false, chunkSize: 0) }
-        override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "download.firestorm-test.invalid" }
+        override class func canInit(with request: URLRequest) -> Bool {
+            request.url?.host?.hasSuffix(".firestorm-test.invalid") == true
+        }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
             Self.state.lock.lock()
             let payload = Self.state.payload, pause = Self.state.pause, chunkSize = Self.state.chunkSize
             let range = request.value(forHTTPHeaderField: "Range") ?? ""
             Self.state.requests.append(range)
+            Self.state.urls.append(request.url!)
+            let requestNumber = Self.state.urls.count
+            let reply: MirrorReply = request.url?.host == "mirror.firestorm-test.invalid" ? Self.state.mirror : .success
             Self.state.lock.unlock()
+            if reply == .timeout {
+                client?.urlProtocol(self, didFailWithError: URLError(.timedOut)); return
+            }
+            if reply == .interrupted && requestNumber > 1 {
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost)); return
+            }
+            let status = reply == .ignoreRange ? 200 : reply == .rejectRange ? 416 : 206
             let fields = range.replacingOccurrences(of: "bytes=", with: "").split(separator: "-")
-            guard fields.count == 2, let start = Int(fields[0]), let end = Int(fields[1]),
-                  start >= 0, end >= start, end < payload.count,
-                  let response = HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: "HTTP/1.1",
-                      headerFields: ["Content-Range": "bytes \(start)-\(end)/\(payload.count)",
+            guard fields.count == 2, let start = Int(fields[0]), let requestedEnd = Int(fields[1]) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
+            }
+            let end = reply == .interrupted ? min(requestedEnd, start + chunkSize - 1) : requestedEnd
+            guard start >= 0, end >= start, end < payload.count,
+                  let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                      headerFields: ["Content-Range": "bytes \(reply == .badRange ? 0 : start)-\(end)/\(payload.count)",
                                      "Content-Length": "\(end - start + 1)", "Content-Encoding": "identity"]) else {
                 client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
             }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            let deliveredEnd = pause ? min(end + 1, start + chunkSize) : end + 1
-            client?.urlProtocol(self, didLoad: payload.subdata(in: start..<deliveredEnd))
+            let deliveredEnd = (pause || reply == .truncated) ? min(end + 1, start + chunkSize) : end + 1
+            var body = payload.subdata(in: start..<deliveredEnd)
+            if reply == .corrupt { body[0] ^= 1 }
+            client?.urlProtocol(self, didLoad: body)
             // The first transfer deliberately stays active until its progress
             // callback cancels it. The resumed transfer can finish immediately.
             if !pause { client?.urlProtocolDidFinishLoading(self) }

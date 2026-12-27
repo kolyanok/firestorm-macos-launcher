@@ -6,9 +6,17 @@ The launcher checks recognized installed add-ons after startup and periodically 
 
 To undo an update, close WoW, select the add-on and choose **Restore add-on…**. Confirm the saved version. Current module files become a new backup; settings in WTF and unrelated add-ons stay in place. The restore button also works when a package has been removed but its backup remains. See [add-on updates](addon-updates.md).
 
-## Speed and remaining time
+## Connection and downloads
 
-**Manage… → Download settings…** offers unlimited speed or limits of 1, 5, 10 or 25 MB/s. The setting is remembered and can change during starter/full game-data downloads. It does not throttle the game's own streaming or small catalog/update requests.
+Open **Manage… → Connection and downloads…**. Each setting is saved independently.
+
+- **Game login region** defaults to EU. Selecting RU changes the login check immediately and sets the Midnight portal to `ru.mnight.fstorm.eu` on the next launch. The [Firestorm troubleshooting guide](https://firestorm-servers.com/ru/articles/ru-tech-issues) mentions RU on Windows. The Mac setting is experimental. Both names can resolve to the same address, and reaching the login server does not confirm a different route into the world. Switch back to EU if login fails.
+- **Full game data** defaults to the primary HTTPS server. Choose the Russian HTTP mirror manually or select **Automatic** to use it when the macOS region is Russia. Automatic selection uses the local region setting without an IP lookup. Pause and resume to apply a change to a running full download. The progress line shows **RU** while the mirror is selected. On failure the rest of the run uses the primary server. See [archive verification](full-data-download.md#archive-servers).
+- These settings leave starter installation, in-game streaming, news, add-ons and launcher updates on their existing services. They do not install a system proxy or a VPN.
+
+### Speed and remaining time
+
+**Game download speed** offers unlimited speed or limits of 1, 5, 10 or 25 MB/s. The setting is remembered and can change during starter/full game-data downloads. It does not throttle the game's own streaming or small catalog/update requests.
 
 The displayed network speed uses the most recent 2.5 seconds, excluding resumed bytes and time spent checking files. A stalled transfer falls to zero. Remaining time is approximate and covers downloading only; verification, archive conversion and installation can take more time. Those phases do not display disk-reading throughput as network speed.
 

@@ -28,7 +28,7 @@ The launcher offers an optional full download for starter clients. Choose **Down
 - **Pause** keeps progress. Resume with the same installation and game language, including after restarting the launcher.
 - Preloading reduces streaming pauses. Small platform-specific assets and later updates may still download.
 
-Use **Manage… → Download settings…** to limit game-download speed. The displayed speed uses a short recent window; estimated time covers downloading, with checking and installation shown separately.
+Use **Manage… → Connection and downloads…** to limit speed or change the full download source. The primary server uses HTTPS. The optional Russian HTTP mirror falls back to the primary server on failure. The separate RU game login setting is experimental. See [connection settings](docs/convenience-tools.md#connection-and-downloads).
 
 **External SSD:** select a new installation location on the drive. If its filesystem does not support APFS cloning, the launcher creates a growing APFS image beside the chosen location. It does not format the SSD or move an existing client automatically. Both the image and its backing drive need enough free space.
 

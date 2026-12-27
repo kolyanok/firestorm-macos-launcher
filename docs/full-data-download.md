@@ -7,7 +7,13 @@ The feature uses the official launcher's pinned Midnight 68974 sources:
 
 The bundled manifests are exact snapshots, checked by SHA-256. Base build config `69a0188874d19c016527bb127d596040` must chain to the supported D build `c11d132e14cdbb1ae632620aa3e61aef` and CDN config `4af4fdf8ceef1d69a3df3c5be6712a60`. A newer server build requires updating the pinned plan deliberately.
 
-Select `common`, plus `text` and `speech` matching the game language. `enGB` uses `enUS` packages because the official manifest has no enGB assets. Each part provides a filename, byte size, MD5, BLTE object count and BLTE content byte total. Names cannot contain traversal or separators. Downloads use HTTPS and validated HTTP ranges; resumable `.part` files are bounded by the manifest's exact size. A complete part is verified with MD5 before parsing or storage writes.
+Select `common`, plus `text` and `speech` matching the game language. `enGB` uses `enUS` packages because the official manifest has no enGB assets. Each part provides a filename, byte size, MD5, BLTE object count and BLTE content byte total. Names cannot contain traversal or separators. Both servers use validated byte ranges. Resumable `.part` files are bounded by the manifest's exact size. A complete part is verified with MD5 before parsing or storage writes.
+
+## Archive servers
+
+The default source is the primary HTTPS server above. Only the pinned `.cpatch` files can use Firestorm's optional `http://midnight-1207.launcher-cdn-proxy.firestorm-servers.com` mirror, with the same build and paths. HTTP is unencrypted. The mirror gets no stored credentials or cookies, and redirects are rejected. The launcher always takes file sizes and checksums from the bundled manifests.
+
+A mirror timeout, interrupted transfer or invalid range switches the current run to the primary server at the saved offset. A failed checksum discards that part and retries it from byte zero. Each part has a total budget of three attempts. Pausing and local file errors stop the transfer without switching servers.
 
 ## Container layout
 

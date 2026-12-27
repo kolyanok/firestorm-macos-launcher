@@ -19,6 +19,11 @@ enum FullDownloadTests {
         try expect(plan.totalBytes == 129_844_776_835, "Russian common, text, speech and delta sizes")
         try expect(plan.transfers.first?.url.absoluteString.contains("/68974/full/") == true, "base endpoint")
         try expect(plan.transfers.last?.url.absoluteString.contains("/68974/casc-a-to-d/") == true, "delta endpoint")
+        try expect(plan.transfers.allSatisfy {
+            $0.url.scheme == "https" && $0.url.host == "midnight-1207.launcher-cdn.firestorm-servers.com" &&
+            $0.russianMirror.scheme == "http" && $0.russianMirror.host == "midnight-1207.launcher-cdn-proxy.firestorm-servers.com" &&
+            $0.russianMirror.path == $0.url.path && $0.russianMirror.lastPathComponent == $0.part.file
+        }, "the RU mirror serves the same pinned base and delta archives")
         try expect(plan.transfers.allSatisfy { !$0.part.file.contains("enUS") }, "unselected languages omitted")
         try expect(FullClientDownloader.hasPinnedBuild(CleanInstaller.buildInfo(locale: "ruRU")), "native pinned metadata")
         try expect(!FullClientDownloader.hasPinnedBuild(CleanInstaller.buildInfo(locale: "ruRU").replacingOccurrences(of: CleanInstaller.build, with: String(repeating: "f", count: 32))), "different data build rejected")

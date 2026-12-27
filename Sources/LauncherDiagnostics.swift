@@ -91,6 +91,8 @@ struct LauncherDiagnostics {
             "Supported game build: \(GameInstallation.supportedVersion)",
             "Silvermoon realm: \(realmStatus.rawValue)",
             "Login endpoint: \(loginStatus.rawValue)",
+            "Login region preference: \(FirestormRouting.shared.portal.rawValue.uppercased())",
+            "Full download preference: \(FirestormRouting.shared.source.rawValue)",
             "Recent launcher errors (this session):",
         ]
         if let launcherBuild, !launcherBuild.isEmpty, launcherBuild.utf8.count <= 12,

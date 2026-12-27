@@ -45,6 +45,9 @@ enum LauncherDiagnosticExportTests {
         var events = Data([0xff, 0xfe, 0x0a])
         events.append(Data("account@example.com private-password /Users/private-user\n".utf8))
         events.append(try json(original)); events.append(0x0a)
+        events.append(try json(["event": "download_route_fallback",
+                                "detail": ["from": "ru_mirror", "to": "primary", "route": "secret-token"]]))
+        events.append(0x0a)
         try write(events, at: fullLog)
         try write(try json(original), at: fullState)
         try write(try json(["event": "command_end", "stage": "attach", "outcome": "failed", "domain": "hdiutil", "code": 1,
@@ -60,6 +63,10 @@ enum LauncherDiagnosticExportTests {
         Game build: 12.0.7.68974
         Silvermoon realm: Online
         Login endpoint: Reachable
+        Login region preference: RU
+        Full download preference: automatic
+        Login region preference: secret-token
+        Full download preference: private-password
         Recent launcher errors (this session):
         - Download full game data failed (Cocoa 256 → POSIX 5). account@example.com private-password secret-token /Users/private-user
         - Restore add-on backup failed (Cocoa 4). private-password /Users/private-user
@@ -93,6 +100,10 @@ enum LauncherDiagnosticExportTests {
         try expect(full.contains("\"attempt\":2") && full.contains("\"objects\":44"), "retain bounded numeric detail only")
         try expect(!full.contains("\"bytes\""), "malformed numeric detail is omitted")
         let text = String(decoding: try unzip(["-p", destination.path, "diagnostics.txt"]), as: UTF8.self)
+        try expect(full.contains("download_route_fallback") && full.contains("ru_mirror") && full.contains("primary"),
+                   "retain mirror fallback events with allowlisted routes")
+        try expect(text.contains("Login region preference: RU") && text.contains("Full download preference: automatic"),
+                   "keep region preferences without arbitrary strings")
         try expect(text.contains("Cocoa 256 → POSIX 5") && text.contains("Last phase: write_casc"), "summary preserves technical error and phase")
         try expect(text.contains("Operation update: 2026-12-13T02:00:01Z"), "summary preserves normalized dates")
         try expect(text.contains("Launcher version: 1.1.20") && !text.contains("Launcher version: account"), "version lines are schema validated")

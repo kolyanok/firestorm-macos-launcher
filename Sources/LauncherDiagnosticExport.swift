@@ -85,6 +85,8 @@ enum LauncherDiagnosticExport {
         #"^Launcher build: (?:[0-9]{1,12}|Unknown)$"#,
         #"^Launcher architecture: (?:arm64|x86_64|Unknown)$"#,
         #"^Silvermoon realm: (?:Not checked|Checking|Online|Online \(restricted\)|Offline|Unavailable)$"#,
+        #"^Login region preference: (?:EU|RU)$"#,
+        #"^Full download preference: (?:primary|automatic|russian)$"#,
         #"^Login endpoint: (?:Checking|Reachable|Unavailable|Timed out)$"#,
         #"^(?:Recent launcher errors \(this session\):|None recorded)$"#,
         #"^(?:Managed APFS game volume|Image file|Backing drive): (?:Preparing|Available|Unavailable)$"#,
@@ -113,7 +115,7 @@ enum LauncherDiagnosticExport {
     private static let events: Set<String> = [
         "heartbeat", "session_start", "session_completed", "session_paused", "session_failed", "phase_start",
         "plan_loaded", "image_backing_capacity", "resume_archive_rejected", "resume_verification_complete",
-        "resume_archive_valid", "resume_archive_incomplete", "cached_part_rejected", "download_attempt_failed",
+        "resume_archive_valid", "resume_archive_incomplete", "cached_part_rejected", "download_attempt_failed", "download_route_fallback",
         "patch_parsed", "casc_progress", "casc_archive_committed", "part_complete", "finalize_progress",
         "indices_complete", "data_published", "operation_start", "operation_end", "operation_error",
         "command_start", "command_end", "command_error",
@@ -170,6 +172,11 @@ enum LauncherDiagnosticExport {
         }
         if let detail = object["detail"] as? [String: Any] {
             var clean: [String: Any] = [:]
+            for key in ["route", "from", "to"] {
+                if let label = detail[key] as? String, ["primary", "ru_mirror"].contains(label) {
+                    clean[key] = label
+                }
+            }
             for (key, value) in detail where numericDetails.contains(key) {
                 if let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(), number.doubleValue.isFinite { clean[key] = number }
                 else if let text = value as? String, matches(text, #"^-?[0-9]{1,20}(?:\.[0-9]{1,9})?$"#), let number = Double(text), number.isFinite {

@@ -185,7 +185,23 @@ struct CoreTests {
             try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
             defer { try? fm.removeItem(at: temporary) }
             let fixture = try Fixture(temporary.appendingPathComponent("Primary"))
-            let core = LauncherCore(resources: fixture.resources)
+            let suite = "firestorm-test-routes-" + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let routing = FirestormRouting(defaults: defaults)
+            let core = LauncherCore(resources: fixture.resources, routing: routing)
+            try expect(routing.source == .primary && routing.portal == .eu, "Fresh installs keep the primary CDN and EU login")
+            try expect(FirestormRouting.ArchiveSource.automatic.usesMirror(region: "RU"), "Automatic selects RU for Russia")
+            try expect(!FirestormRouting.ArchiveSource.automatic.usesMirror(region: nil), "Unknown region selects primary")
+            try expect(!FirestormRouting.ArchiveSource.automatic.usesMirror(region: "US"), "Automatic uses primary elsewhere")
+            try expect(!FirestormRouting.ArchiveSource.primary.usesMirror(region: "RU"), "Manual primary wins in Russia")
+            try expect(FirestormRouting.ArchiveSource.russian.usesMirror(region: "GB"), "Manual RU wins outside Russia")
+            defaults.set("https://example.invalid/", forKey: "MidnightLoginRegion")
+            defaults.set("unexpected", forKey: "FullGameArchiveSource")
+            try expect(routing.portal == .eu && routing.source == .primary, "Preferences cannot inject an arbitrary server")
+            routing.source = .russian
+            try expect(FirestormRouting(defaults: defaults).source == .russian && routing.portal == .eu,
+                       "Selecting a mirror persists without changing the login host")
             let game = try GameInstallation.inspect(fixture.root)
             try expect(game.version == GameInstallation.supportedVersion, "Inspect supported version")
             try expect(try GameInstallation.inspect(game.product).root.path == game.root.path, "Inspect product folder")
@@ -275,6 +291,19 @@ struct CoreTests {
 
             let preparedAppInode = try fm.attributesOfItem(atPath: game.app.path)[.systemFileNumber] as? NSNumber
             try expect(preparedAppInode != nil, "Prepared app has a filesystem identifier")
+            routing.portal = .ru
+            try expect(FirestormRouting(defaults: defaults).portal == .ru, "The portal is remembered across launches")
+            try expect(try !core.check(game).patched, "EU profile requires preparation after selecting RU")
+            try core.prepare(game, locale: "ruRU", progress: { _ in })
+            let ruConfig = try String(contentsOf: configURL, encoding: .utf8)
+            try expect(ruConfig.contains("SET portal \"ru.mnight.fstorm.eu\"") && !ruConfig.contains("eu.mnight"),
+                       "The selected portal replaces the previous entry")
+            try expect(try core.check(game).patched, "The RU profile passes verification")
+            try expect(ruConfig.contains("# keep this comment") && ruConfig.contains("SET gxWindow \"1\""), "Portal changes retain user settings")
+            routing.portal = .eu
+            try core.prepare(game, locale: "ruRU", progress: { _ in })
+            try expect(try String(contentsOf: configURL, encoding: .utf8) == config && routing.source == .russian,
+                       "Switching back restores the original profile and keeps the selected CDN")
             try write(config + "SET gxMaximize \"1\"\n", to: configURL)
             try core.prepare(game, locale: "ruRU", progress: { _ in })
             let appInodeAfterConfigRewrite = try fm.attributesOfItem(atPath: game.app.path)[.systemFileNumber] as? NSNumber

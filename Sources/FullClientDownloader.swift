@@ -32,6 +32,7 @@ struct FullDownloadPlan {
     struct Transfer {
         let part: Part
         let url: URL
+        let russianMirror: URL
     }
     let transfers: [Transfer]
     let locale: String
@@ -72,8 +73,10 @@ struct FullDownloadPlan {
                           part.content >= 0, part.content < part.size else {
                         throw LauncherFailure(L("The full download manifest contains an invalid archive."))
                     }
-                    selected.append(.init(part: part, url: URL(string:
-                        "https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/\(folder)/\(part.file)")!))
+                    let path = "/68974/\(folder)/\(part.file)"
+                    selected.append(.init(part: part,
+                        url: URL(string: "https://midnight-1207.launcher-cdn.firestorm-servers.com" + path)!,
+                        russianMirror: URL(string: "http://midnight-1207.launcher-cdn-proxy.firestorm-servers.com" + path)!))
                 }
             }
         }
@@ -145,6 +148,7 @@ final class FullClientDownloader {
 
     private func performDownload(in game: GameInstallation, locale: String, cancellation: InstallCancellation,
                                  backingVolume: URL?, trace: FullDownloadTrace, progress: @escaping (InstallProgress) -> Void) throws {
+        var transport = Transport(preferRussianMirror: FirestormRouting.preferRussianMirror)
         trace.phase("load_plan")
         let plan = try FullDownloadPlan.bundled(in: resources, locale: locale)
         trace.record("plan_loaded", fields: ["parts": String(plan.transfers.count), "bytes": String(plan.totalBytes),
@@ -314,41 +318,21 @@ final class FullClientDownloader {
                         }
                     }
                     if !files.fileExists(atPath: file.path) {
-                        var lastError: Error?
-                        for attempt in 0..<3 {
-                            try cancellation.check()
-                            trace.phase("download_part", file: transfer.part.file, part: index + 1, parts: plan.transfers.count,
-                                        fields: ["attempt": String(attempt + 1), "expected_size": String(transfer.part.size), "expected_md5": transfer.part.md5])
-                            var estimator = GameDownloadEstimator()
-                            do {
-                                try StreamDownload(url: transfer.url, destination: file, expected: transfer.part.size,
-                                                   cancellation: cancellation, objectName: transfer.part.file) { received in
-                                    let estimate = estimator.sample(completedBytes: received,
-                                        remainingBytes: max(0, transfer.part.size - received) + remainingAfter[index])
-                                    trace.progress(received, total: transfer.part.size)
-                                    progress(.init(message: LF("Downloading %@…", transfer.part.file),
-                                                   completedBytes: finished + received, totalBytes: plan.totalBytes,
-                                                   bytesPerSecond: estimate.bytesPerSecond,
-                                                   estimatedRemainingSeconds: estimate.remainingSeconds, isNetworkTransfer: true))
-                                }.perform()
-                                trace.phase("verify_part", file: transfer.part.file, part: index + 1, parts: plan.transfers.count)
-                                guard try Self.validPart(file, part: transfer.part, cancellation: cancellation, trace: trace) else {
-                                    try files.removeItem(at: file)
-                                    throw LauncherFailure(L("A full game archive failed its checksum. Retry the download."))
-                                }
-                                lastError = nil
-                                break
-                            } catch {
-                                lastError = error
-                                trace.record("download_attempt_failed", fields: ["attempt": String(attempt + 1), "error": error.localizedDescription])
-                                if cancellation.isCancelled { throw error }
-                                if attempt < 2 {
-                                    progress(.init(message: LF("Connection interrupted. Retrying %@…", transfer.part.file),
-                                                   completedBytes: finished, totalBytes: plan.totalBytes, bytesPerSecond: 0))
-                                }
-                            }
+                        var estimator = GameDownloadEstimator()
+                        try transport.fetch(transfer, to: file, cancellation: cancellation, trace: trace,
+                                            index: index, count: plan.transfers.count, retry: {
+                            estimator = GameDownloadEstimator()
+                            progress(.init(message: LF("Connection interrupted. Retrying %@…", transfer.part.file),
+                                           completedBytes: finished, totalBytes: plan.totalBytes, bytesPerSecond: 0))
+                        }) { received, usingMirror in
+                            let estimate = estimator.sample(completedBytes: received,
+                                remainingBytes: max(0, transfer.part.size - received) + remainingAfter[index])
+                            trace.progress(received, total: transfer.part.size)
+                            progress(.init(message: (usingMirror ? "RU · " : "") + LF("Downloading %@…", transfer.part.file),
+                                           completedBytes: finished + received, totalBytes: plan.totalBytes,
+                                           bytesPerSecond: estimate.bytesPerSecond,
+                                           estimatedRemainingSeconds: estimate.remainingSeconds, isNetworkTransfer: true))
                         }
-                        if let lastError { throw lastError }
                     }
                     progress(.init(message: LF("Installing %@…", transfer.part.file), completedBytes: finished + transfer.part.size,
                                    totalBytes: plan.totalBytes, bytesPerSecond: 0))
@@ -407,6 +391,52 @@ final class FullClientDownloader {
         try? files.removeItem(at: stage)
         progress(.init(message: L("Full game data installed. Ready to play."), completedBytes: finished,
                        totalBytes: plan.totalBytes, bytesPerSecond: 0))
+    }
+
+    /// One transport per download. If the mirror cannot serve a valid
+    /// archive, stay on the primary for the rest of this run. Both sources
+    /// share the same pinned manifest, partial file and verification path.
+    struct Transport {
+        var preferRussianMirror: Bool
+        var sessionConfiguration: URLSessionConfiguration? = nil
+
+        mutating func fetch(_ transfer: FullDownloadPlan.Transfer, to file: URL,
+                            cancellation: InstallCancellation, trace: FullDownloadTrace?,
+                            index: Int, count: Int, retry: () -> Void, report: @escaping (Int64, Bool) -> Void) throws {
+            let part = transfer.part
+            for attempt in 1...3 {
+                try cancellation.check()
+                let route = preferRussianMirror ? "ru_mirror" : "primary"
+                let source = preferRussianMirror ? transfer.russianMirror : transfer.url
+                trace?.phase("download_part", file: part.file, part: index + 1, parts: count,
+                             fields: ["attempt": String(attempt), "route": route,
+                                      "expected_size": String(part.size), "expected_md5": part.md5])
+                do {
+                    try StreamDownload(url: source, destination: file, expected: part.size,
+                                       cancellation: cancellation, objectName: part.file,
+                                       sessionConfiguration: sessionConfiguration, isMirror: preferRussianMirror,
+                                       report: { [preferRussianMirror] bytes in
+                                           report(bytes, preferRussianMirror)
+                                       }).perform()
+                    trace?.phase("verify_part", file: part.file, part: index + 1, parts: count, fields: ["route": route])
+                    guard try FullClientDownloader.validPart(file, part: part, cancellation: cancellation, trace: trace) else {
+                        try FileManager.default.removeItem(at: file)
+                        throw StreamDownload.RemoteFailure(message: L("A full game archive failed its checksum. Retry the download."))
+                    }
+                    return
+                } catch let error as StreamDownload.RemoteFailure {
+                    try cancellation.check()
+                    trace?.record("download_attempt_failed", fields: ["attempt": String(attempt), "route": route,
+                                                                    "error": error.localizedDescription])
+                    guard attempt < 3 else { throw error }
+                    if preferRussianMirror {
+                        trace?.record("download_route_fallback", fields: ["from": route, "to": "primary"])
+                        preferRussianMirror = false
+                    }
+                    retry()
+                }
+            }
+        }
     }
 
     static func hasPinnedBuild(_ text: String) -> Bool {

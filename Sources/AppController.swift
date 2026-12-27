@@ -49,7 +49,6 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private var addonInventoryRetryAfter = Date.distantPast
     private var clientTransferActive = false
     private var exportingDiagnostics = false
-    private var downloadLimit = NSPopUpButton()
     private struct PendingClientTransfer: Codable {
         let sourceRoot: String
         let sourceVolumeIdentifier: String?
@@ -592,6 +591,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         badge.stringValue = L(badgeKey)
         network.stringValue = L(networkKey)
         network.textColor = networkColor
+        network.toolTip = FirestormRouting.shared.portal.host
         displayPath()
         if pendingInstallDestination != nil {
             detail.stringValue = L("Downloaded parts are saved. Keep the same game language and click Resume install or Install game to continue.")
@@ -689,7 +689,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item(L("Copy diagnostics"), #selector(copyDiagnostics))
         item(L("Export diagnostics…"), #selector(exportDiagnostics))
         item(L("Storage details…"), #selector(showStorageDetails))
-        item(L("Download settings…"), #selector(showDownloadSettings))
+        item(L("Connection and downloads…"), #selector(showDownloadSettings))
         item(L("Report a problem ↗"), #selector(reportIssue))
         item(L("Help"), #selector(showHelp))
         item(L("Firestorm website ↗"), #selector(openSite))
@@ -734,24 +734,66 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     @objc private func showDownloadSettings() {
         guard window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = L("Game download speed")
-        alert.informativeText = L("Limit starter and full game-data downloads. Changes take effect immediately. The remaining-time estimate covers downloading; checking and installing files can take more time.")
-        downloadLimit = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
-        downloadLimit.addItems(withTitles: GameDownloadLimit.allCases.map(\.title))
-        downloadLimit.menu?.autoenablesItems = false
-        downloadLimit.selectItem(at: GameDownloadLimit.allCases.firstIndex(of: GameDownloadPreferences.shared.limit) ?? 0)
-        downloadLimit.target = self
-        downloadLimit.action = #selector(downloadLimitChanged)
-        downloadLimit.setAccessibilityLabel(L("Game download speed"))
-        alert.accessoryView = downloadLimit
+        alert.messageText = L("Connection and downloads")
+        let routing = FirestormRouting.shared
+        let portals = FirestormRouting.Portal.allCases
+        let sources = FirestormRouting.ArchiveSource.allCases
+        let limits = GameDownloadLimit.allCases
+        let width: CGFloat = 360
+        func setting(_ label: String, _ options: [String], _ selected: Int?, _ action: Selector,
+                     _ hint: String, enabled: Bool = true) -> NSStackView {
+            let heading = NSTextField(labelWithString: label)
+            heading.font = .systemFont(ofSize: 13, weight: .semibold)
+            let popup = NSPopUpButton()
+            popup.addItems(withTitles: options)
+            popup.menu?.autoenablesItems = false
+            popup.selectItem(at: selected ?? 0)
+            popup.target = self
+            popup.action = action
+            popup.isEnabled = enabled
+            popup.setAccessibilityLabel(label)
+            let note = NSTextField(wrappingLabelWithString: hint)
+            note.font = .systemFont(ofSize: 12)
+            note.textColor = .secondaryLabelColor
+            note.preferredMaxLayoutWidth = width
+            popup.widthAnchor.constraint(equalToConstant: width).isActive = true
+            note.widthAnchor.constraint(equalToConstant: width).isActive = true
+            return column([heading, popup, note], spacing: 4)
+        }
+        let login = setting(L("Game login region"), portals.map(\.title), portals.firstIndex(of: routing.portal),
+                            #selector(loginRegionChanged(_:)),
+                            L("Applies on the next game launch. RU may use the same server as EU. A separate route for gameplay is not guaranteed."),
+                            enabled: !busy)
+        let archive = setting(L("Full game data"), sources.map(\.title), sources.firstIndex(of: routing.source),
+                              #selector(archiveSourceChanged(_:)),
+                              L("Applies when you start or resume a full download. Automatic uses the HTTP mirror for Macs set to Russia. If the mirror fails, the launcher switches to the primary server."))
+        let speed = setting(L("Game download speed"), limits.map(\.title),
+                            limits.firstIndex(of: GameDownloadPreferences.shared.limit), #selector(downloadLimitChanged(_:)),
+                            L("Applies immediately to starter and full downloads."))
+        let controls = column([login, archive, speed], spacing: 16)
+        controls.frame.size = controls.fittingSize
+        alert.accessoryView = controls
         alert.addButton(withTitle: L("Done"))
         alert.beginSheetModal(for: window)
     }
 
-    @objc private func downloadLimitChanged() {
+    @objc private func loginRegionChanged(_ sender: NSPopUpButton) {
+        let portals = FirestormRouting.Portal.allCases
+        guard !busy, portals.indices.contains(sender.indexOfSelectedItem) else { return }
+        FirestormRouting.shared.portal = portals[sender.indexOfSelectedItem]
+        checkNetwork()
+    }
+
+    @objc private func archiveSourceChanged(_ sender: NSPopUpButton) {
+        let sources = FirestormRouting.ArchiveSource.allCases
+        guard sources.indices.contains(sender.indexOfSelectedItem) else { return }
+        FirestormRouting.shared.source = sources[sender.indexOfSelectedItem]
+    }
+
+    @objc private func downloadLimitChanged(_ sender: NSPopUpButton) {
         let limits = GameDownloadLimit.allCases
-        guard limits.indices.contains(downloadLimit.indexOfSelectedItem) else { return }
-        GameDownloadPreferences.shared.limit = limits[downloadLimit.indexOfSelectedItem]
+        guard limits.indices.contains(sender.indexOfSelectedItem) else { return }
+        GameDownloadPreferences.shared.limit = limits[sender.indexOfSelectedItem]
     }
 
     @objc private func showStorageDetails() {
@@ -2123,21 +2165,39 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
     private func checkNetwork() {
-        let c = NWConnection(host:"eu.mnight.fstorm.eu",port:1119,using:.tcp); connection = c
-        var complete = false
-        c.stateUpdateHandler = { state in
+        connection?.cancel()
+        let host = FirestormRouting.shared.portal.host
+        let c = NWConnection(host: NWEndpoint.Host(host), port: 1119, using: .tcp)
+        connection = c
+        loginDiagnosticsStatus = .checking
+        network.stringValue = L("●  Checking login endpoint…")
+        network.textColor = muted
+        network.toolTip = host
+        // A previous region's late callback must never update the new probe.
+        c.stateUpdateHandler = { [weak self, weak c] state in
             DispatchQueue.main.async {
-                guard !complete else { return }
+                guard let self, let c, self.connection === c else { return }
                 switch state {
-                case .ready: complete = true; self.loginDiagnosticsStatus = .reachable; self.network.stringValue = L("●  Login endpoint reachable"); self.network.textColor = .systemGreen; c.cancel()
-                case .failed: complete = true; self.loginDiagnosticsStatus = .unavailable; self.network.stringValue = L("●  Login endpoint unavailable"); self.network.textColor = muted; c.cancel()
-                default:break
+                case .ready:
+                    self.loginDiagnosticsStatus = .reachable
+                    self.network.stringValue = L("●  Login endpoint reachable")
+                    self.network.textColor = .systemGreen
+                case .failed:
+                    self.loginDiagnosticsStatus = .unavailable
+                    self.network.stringValue = L("●  Login endpoint unavailable")
+                default: return
                 }
+                self.connection = nil
+                c.cancel()
             }
         }
-        c.start(queue:DispatchQueue.global(qos:.utility))
-        DispatchQueue.main.asyncAfter(deadline:.now()+6) {
-            guard !complete else { return }; complete = true; c.cancel(); self.loginDiagnosticsStatus = .timedOut; self.network.stringValue = L("●  Login endpoint did not respond"); self.network.textColor = muted
+        c.start(queue: DispatchQueue.global(qos: .utility))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak c] in
+            guard let self, let c, self.connection === c else { return }
+            self.connection = nil
+            c.cancel()
+            self.loginDiagnosticsStatus = .timedOut
+            self.network.stringValue = L("●  Login endpoint did not respond")
         }
     }
 }

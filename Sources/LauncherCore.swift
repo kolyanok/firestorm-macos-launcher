@@ -127,7 +127,11 @@ final class LauncherCore {
     }
 
     let resources: URL
-    init(resources: URL = Bundle.main.resourceURL!) { self.resources = resources }
+    private let routing: FirestormRouting
+    init(resources: URL = Bundle.main.resourceURL!, routing: FirestormRouting = .shared) {
+        self.resources = resources
+        self.routing = routing
+    }
 
     static func candidates() -> [URL] {
         let home = fm.homeDirectoryForCurrentUser
@@ -588,7 +592,8 @@ final class LauncherCore {
             guard let decoded = String(data: data, encoding: .utf8) else { throw LauncherFailure(L("Firestorm.wtf must use UTF-8 encoding.")) }
             text = decoded
         }
-        let settings = ["portal": "eu.mnight.fstorm.eu", "textlocale": locale, "audiolocale": locale]
+        let portal = routing.portal.host
+        let settings = ["portal": portal, "textlocale": locale, "audiolocale": locale]
         let expression = try NSRegularExpression(pattern: "^\\s*SET\\s+([^\\s]+)\\s+.*$", options: [.caseInsensitive])
         var lines = text.components(separatedBy: .newlines).filter { line in
             let range = NSRange(line.startIndex..<line.endIndex, in: line)
@@ -596,7 +601,7 @@ final class LauncherCore {
             return settings[String(line[keyRange]).lowercased()] == nil
         }
         while lines.last == "" { lines.removeLast() }
-        lines += ["SET portal \"eu.mnight.fstorm.eu\"", "SET textLocale \"\(locale)\"", "SET audioLocale \"\(locale)\""]
+        lines += ["SET portal \"\(portal)\"", "SET textLocale \"\(locale)\"", "SET audioLocale \"\(locale)\""]
         return Data((lines.joined(separator: "\n") + "\n").utf8)
     }
 
@@ -609,7 +614,7 @@ final class LauncherCore {
             guard let key = Range(match.range(at: 1), in: text), let value = Range(match.range(at: 2), in: text) else { return false }
             values[String(text[key]).lowercased()] = String(text[value])
         }
-        guard values["portal"] == "eu.mnight.fstorm.eu", let textLocale = values["textlocale"], values["audiolocale"] == textLocale else { return false }
+        guard values["portal"] == routing.portal.host, let textLocale = values["textlocale"], values["audiolocale"] == textLocale else { return false }
         return (try? validateLocale(textLocale)) != nil
     }
 

@@ -5,6 +5,13 @@ import Darwin
 /// of the requested range; each completed response advances the next request.
 /// The caller still checks the complete file's pinned hash/BLTE checksums.
 final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    /// Full downloads can retry transport failures on another CDN. Errors
+    /// opening, reading and writing local files must propagate immediately.
+    struct RemoteFailure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
     private struct RequestContext {
         let identifier: Int
         let start: Int64
@@ -34,6 +41,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     private let cancellation: InstallCancellation
     private let objectName: String
     private let sessionConfiguration: URLSessionConfiguration?
+    private let isMirror: Bool
     private let limiter: GameDownloadLimiter
     private let report: (Int64) -> Void
     private let completion = DispatchSemaphore(value: 0)
@@ -56,7 +64,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
 
     init(url: URL, destination: URL, expected: Int64, cancellation: InstallCancellation,
          objectName: String, sessionConfiguration: URLSessionConfiguration? = nil,
-         limiter: GameDownloadLimiter = .shared,
+         isMirror: Bool = false, limiter: GameDownloadLimiter = .shared,
          report: @escaping (Int64) -> Void) {
         self.url = url
         self.destination = destination
@@ -64,23 +72,24 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         self.cancellation = cancellation
         self.objectName = objectName
         self.sessionConfiguration = sessionConfiguration
+        self.isMirror = isMirror
         self.limiter = limiter
         self.report = report
     }
 
     func perform() throws {
-        guard expected > 0 else { throw problem(L("the pinned file size is invalid")) }
+        guard expected > 0 else { throw localProblem(L("the pinned file size is invalid")) }
         try cancellation.check()
         try LauncherCore.ensureMutablePath(partial, root: destination.deletingLastPathComponent())
         let descriptor = Darwin.open(partial.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw problem(L("cannot open the partial download")) }
+        guard descriptor >= 0 else { throw localProblem(L("cannot open the partial download")) }
         var attributes = stat()
         guard Darwin.fstat(descriptor, &attributes) == 0,
               (attributes.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG),
               attributes.st_uid == getuid(), attributes.st_nlink == 1,
               attributes.st_size >= 0 else {
             Darwin.close(descriptor)
-            throw problem(L("the partial download is not a private regular file"))
+            throw localProblem(L("the partial download is not a private regular file"))
         }
         handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? self.handle?.close(); self.handle = nil }
@@ -88,15 +97,20 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
             try handle?.truncate(atOffset: 0)
             record(LF("Discarded oversized partial file: %@ bytes; expected %@.", String(attributes.st_size), String(expected)))
         }
-        guard let output = self.handle else { throw problem(L("cannot open the partial download")) }
+        guard let output = self.handle else { throw localProblem(L("cannot open the partial download")) }
         let end = try output.seekToEnd()
-        guard end <= UInt64(expected) else { throw problem(L("the partial download exceeds the pinned size")) }
+        guard end <= UInt64(expected) else { throw localProblem(L("the partial download exceeds the pinned size")) }
         received = Int64(end)
         report(received)
 
         let configuration = sessionConfiguration.map { $0.copy() as! URLSessionConfiguration }
             ?? URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 45
+        if isMirror {
+            configuration.httpShouldSetCookies = false
+            configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
+        }
+        configuration.timeoutIntervalForRequest = isMirror ? 15 : 45
         configuration.timeoutIntervalForResource = 3600
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         let queue = OperationQueue()
@@ -180,6 +194,13 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         reportFromCaller()
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        // The HTTP mirror may serve pinned game data only, never arbitrate
+        // which other hosts the launcher connects to.
+        completionHandler(isMirror ? nil : request)
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let context, context.identifier == dataTask.taskIdentifier else {
@@ -198,9 +219,12 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         record(LF("HTTP %@, request=%@-%@, Content-Range=%@, Content-Length=%@, Content-Encoding=%@, expected=%@.", String(response.statusCode), String(context.start), String(context.end), rawRange, rawLength, encoding, String(expected)))
 
         do {
+            // Only the primary may restart an object. If a mirror ignores or
+            // rejects a range, keep the prefix for a retry against the primary.
             switch response.statusCode {
             case 206:
-                guard let range = ByteRange.parse(rawRange), range.start == context.start, range.total == expected else {
+                guard let range = ByteRange.parse(rawRange), range.start == context.start,
+                      range.total == expected, !isMirror || range.end <= context.end else {
                     throw problem(LF("HTTP 206 returned Content-Range '%@' for requested offset %@ and pinned total %@", rawRange, String(context.start), String(expected)))
                 }
                 // Offsets apply to the exact encoded object, not a separately
@@ -210,7 +234,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                     throw problem(LF("HTTP 206 used Content-Encoding '%@' despite the identity request. The partial file is saved", encoding))
                 }
                 responseEndExclusive = range.end + 1
-            case 200:
+            case 200 where !isMirror:
                 // A server may ignore Range. Reset only this partial object and
                 // accept its complete body; URLSession may decode HTTP encoding.
                 if received != 0 {
@@ -220,7 +244,7 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
                     record(L("HTTP 200 ignored Range; restarted this object from byte zero."))
                 }
                 responseEndExclusive = nil
-            case 416:
+            case 416 where !isMirror:
                 // Keep the resumable file but reset its stale offset for the
                 // caller's next bounded retry. Other downloaded objects remain.
                 try handle?.truncate(atOffset: 0)
@@ -298,8 +322,12 @@ final class StreamDownload: NSObject, URLSessionDataDelegate, @unchecked Sendabl
         completion.signal()
     }
 
-    private func problem(_ message: String) -> LauncherFailure {
-        LauncherFailure(LF("Downloading %@ [%@]: %@.", objectName, destination.lastPathComponent, message))
+    private func problem(_ message: String) -> RemoteFailure {
+        RemoteFailure(message: LF("Downloading %@ [%@]: %@.", objectName, destination.lastPathComponent, message))
+    }
+
+    private func localProblem(_ message: String) -> LauncherFailure {
+        LauncherFailure(problem(message).message)
     }
 
     private func record(_ event: String) {

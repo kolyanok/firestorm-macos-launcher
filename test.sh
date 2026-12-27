@@ -11,7 +11,7 @@ mkdir -p "$build" "${TMPDIR:-/tmp}/firestorm-launcher-test-cache"
 xcrun swiftc -parse-as-library -swift-version 5 -target "$architecture-apple-macos14.0" \
   -module-cache-path "${TMPDIR:-/tmp}/firestorm-launcher-test-cache" \
   "$project/Sources/Localization.swift" "$project/Sources/InterfaceTranslations.swift" "$project/Sources/CoreTranslations.swift" \
-  "$project/Sources/CleanInstaller.swift" "$project/Sources/HTTPDownload.swift" "$project/Sources/DownloadPreferences.swift" \
+  "$project/Sources/CleanInstaller.swift" "$project/Sources/HTTPDownload.swift" "$project/Sources/DownloadPreferences.swift" "$project/Sources/FirestormRouting.swift" \
   "$project/Sources/APFSGameVolume.swift" "$project/Sources/APFSVolumeDiagnostics.swift" "$project/Sources/VolumeCapacity.swift" "$project/Sources/FullDownloadTrace.swift" "$project/Sources/FullArchiveVerifier.swift" "$project/Sources/CPatchArchive.swift" "$project/Sources/FullClientDownloader.swift" \
   "$project/Sources/LauncherGuidance.swift" "$project/Sources/LauncherCore.swift" "$project/Sources/CASCStorage.swift" "$project/Sources/FirestormAPI.swift" \
   "$project/Sources/GameProcessDetector.swift" \
