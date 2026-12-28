@@ -10,9 +10,11 @@ To undo an update, close WoW, select the add-on and choose **Restore add-on…**
 
 Open **Manage… → Connection and downloads…**. Each setting is saved independently.
 
-- **Game login region** defaults to EU. Selecting RU changes the login check immediately and sets the Midnight portal to `ru.mnight.fstorm.eu` on the next launch. The [Firestorm troubleshooting guide](https://firestorm-servers.com/ru/articles/ru-tech-issues) mentions RU on Windows. The Mac setting is experimental. Both names can resolve to the same address, and reaching the login server does not confirm a different route into the world. Switch back to EU if login fails.
+- **Game login server** defaults to EU (`eu.mnight.fstorm.eu`). RU (`ru.mnight.fstorm.eu`) and **Windows portal** (`eu.sl.logon.firestorm-servers.com`) are experimental. The connection check uses the selected host immediately. WoW uses it on the next launch. All three names may resolve to the same IP. The Windows setting reproduces the login hostname from the Windows game log. It cannot guarantee the same network route or select the in-game realm connection. Switch back to **EU** if login fails.
+- **Starter files and in-game streaming** uses the primary HTTP server (`57.129.6.7:105`) by default. Choose **Russian mirror (HTTP)** (`212.41.10.248:93`) if the starter install stalls. Resume with the same destination and game language to keep your partial download. The launcher checks each file against the bundled build metadata. To switch back, select **Primary (HTTP)** and resume.
+- For an installed game, quit WoW and click **Play** after changing the streaming setting. **Play** and **Repair client** update the known CDN pair in `.fsbuild` for the supported build. Custom servers are preserved. **Check** leaves the file unchanged.
 - **Full game data** defaults to the primary HTTPS server. Choose the Russian HTTP mirror manually or select **Automatic** to use it when the macOS region is Russia. Automatic selection uses the local region setting without an IP lookup. Pause and resume to apply a change to a running full download. The progress line shows **RU** while the mirror is selected. On failure the rest of the run uses the primary server. See [archive verification](full-data-download.md#archive-servers).
-- These settings leave starter installation, in-game streaming, news, add-ons and launcher updates on their existing services. They do not install a system proxy or a VPN.
+- News, add-ons and launcher updates use their usual services. These settings apply only to the launcher and the selected game.
 
 ### Speed and remaining time
 

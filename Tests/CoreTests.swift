@@ -190,7 +190,8 @@ struct CoreTests {
             defer { defaults.removePersistentDomain(forName: suite) }
             let routing = FirestormRouting(defaults: defaults)
             let core = LauncherCore(resources: fixture.resources, routing: routing)
-            try expect(routing.source == .primary && routing.portal == .eu, "Fresh installs keep the primary CDN and EU login")
+            try expect(routing.source == .primary && routing.streamingSource == .primary && routing.portal == .eu,
+                       "Fresh installs keep primary downloads, primary streaming and EU login")
             try expect(FirestormRouting.ArchiveSource.automatic.usesMirror(region: "RU"), "Automatic selects RU for Russia")
             try expect(!FirestormRouting.ArchiveSource.automatic.usesMirror(region: nil), "Unknown region selects primary")
             try expect(!FirestormRouting.ArchiveSource.automatic.usesMirror(region: "US"), "Automatic uses primary elsewhere")
@@ -198,10 +199,16 @@ struct CoreTests {
             try expect(FirestormRouting.ArchiveSource.russian.usesMirror(region: "GB"), "Manual RU wins outside Russia")
             defaults.set("https://example.invalid/", forKey: "MidnightLoginRegion")
             defaults.set("unexpected", forKey: "FullGameArchiveSource")
-            try expect(routing.portal == .eu && routing.source == .primary, "Preferences cannot inject an arbitrary server")
+            defaults.set("http://example.invalid:93", forKey: "MidnightStreamingSource")
+            try expect(routing.portal == .eu && routing.source == .primary && routing.streamingSource == .primary,
+                       "Preferences cannot inject an arbitrary server")
+            routing.streamingSource = .russian
+            try expect(FirestormRouting(defaults: defaults).streamingSource == .russian && routing.source == .primary && routing.portal == .eu,
+                       "Selecting RU streaming persists independently of full downloads and login")
+            routing.streamingSource = .primary
             routing.source = .russian
-            try expect(FirestormRouting(defaults: defaults).source == .russian && routing.portal == .eu,
-                       "Selecting a mirror persists without changing the login host")
+            try expect(FirestormRouting(defaults: defaults).source == .russian && routing.portal == .eu && routing.streamingSource == .primary,
+                       "Selecting a full download mirror leaves login and streaming unchanged")
             let game = try GameInstallation.inspect(fixture.root)
             try expect(game.version == GameInstallation.supportedVersion, "Inspect supported version")
             try expect(try GameInstallation.inspect(game.product).root.path == game.root.path, "Inspect product folder")
@@ -310,6 +317,17 @@ struct CoreTests {
                        "The selected portal replaces the previous entry")
             try expect(try core.check(game).patched, "The RU profile passes verification")
             try expect(ruConfig.contains("# keep this comment") && ruConfig.contains("SET gxWindow \"1\""), "Portal changes retain user settings")
+            routing.portal = .windows
+            try expect(FirestormRouting(defaults: defaults).portal == .windows && routing.portal.host == "eu.sl.logon.firestorm-servers.com",
+                       "The fixed Windows login portal is remembered")
+            try expect(try !core.check(game).patched, "A new portal requires a profile update")
+            try core.prepare(game, locale: "ruRU", progress: { _ in })
+            let windowsConfig = try String(contentsOf: configURL, encoding: .utf8)
+            try expect(windowsConfig == ruConfig.replacingOccurrences(of: "ru.mnight.fstorm.eu", with: "eu.sl.logon.firestorm-servers.com"),
+                       "Windows login selection changes only the login hostname")
+            try expect(try core.check(game).patched, "The Windows login profile passes verification")
+            try expect(try Data(contentsOf: game.root.appendingPathComponent(".fsbuild")) == originalBuild,
+                       "Selecting a login portal does not change the CDN")
             routing.portal = .eu
             try core.prepare(game, locale: "ruRU", progress: { _ in })
             try expect(try String(contentsOf: configURL, encoding: .utf8) == config && routing.source == .russian,
@@ -406,6 +424,8 @@ struct CoreTests {
             try expect(try appFingerprint(clean.app) == cleanFingerprint, "Repeated clean finalization leaves existing app intact")
             try expect(try Data(contentsOf: clean.product.appendingPathComponent("WTF/Firestorm.wtf")) == cleanConfig, "Repeated clean finalization leaves profile intact")
 
+            try checkStreamingSource(game: clean, core: core, routing: routing)
+
             // Force failure after the app and profile are installed. Downloaded
             // data must survive while only the finalizer's additions roll back.
             let failedRoot = temporary.appendingPathComponent("Invalid Download")
@@ -487,6 +507,74 @@ struct CoreTests {
         }
     }
 
+    private static func checkStreamingSource(game: GameInstallation, core: LauncherCore, routing: FirestormRouting) throws {
+        let primary = CleanInstaller.buildInfo(locale: "enUS")
+        let russian = CleanInstaller.buildInfo(locale: "enUS", source: .russian)
+        let originalPair = "|57.129.6.7:105|http://57.129.6.7:105|"
+        let russianPair = "|212.41.10.248:93|http://212.41.10.248:93|"
+        try expect(primary.contains(originalPair) && russian == primary.replacingOccurrences(of: originalPair, with: russianPair),
+                   "RU starter metadata changes only CDN Hosts and CDN Servers")
+        try expect(FullClientDownloader.hasPinnedBuild(russian), "The RU streaming profile remains eligible for full downloads")
+        try expect(CleanInstaller.updatingStreamingSource(in: russian, to: .russian) == nil, "Matching streaming metadata needs no write")
+
+        let lines = primary.components(separatedBy: "\n")
+        let inactive = lines[1].replacingOccurrences(of: "eu|1|", with: "eu|0|")
+        let prefix = lines[0] + "\r\n" + inactive + "\r\n"
+        let expected = prefix + lines[1].replacingOccurrences(of: originalPair, with: russianPair)
+        try expect(CleanInstaller.updatingStreamingSource(in: prefix + lines[1], to: .russian) == expected,
+                   "Only the active row changes, preserving CRLF, inactive rows and absent final newline")
+        let unsupported = [
+            ("inactive", "eu|1|", "eu|0|"),
+            ("other branch", "eu|1|", "us|1|"),
+            ("other product", "|wow\n", "|wowt\n"),
+            ("other version", GameInstallation.supportedVersion, "12.0.7.99999"),
+            ("other build", CleanInstaller.build, String(repeating: "a", count: 32)),
+            ("other CDN", CleanInstaller.cdn, String(repeating: "b", count: 32)),
+            ("other path", "|tpr/wow|", "|tpr/custom|"),
+            ("custom hosts", "|57.129.6.7:105|", "|example.test:105|"),
+            ("mixed servers", "|http://57.129.6.7:105|", "|http://212.41.10.248:93|"),
+            ("duplicate column", "CDN Servers!", "CDN Hosts!"),
+            ("short row", "|wow\n", "\n")
+        ]
+        for (reason, from, to) in unsupported {
+            let changed = primary.replacingOccurrences(of: from, with: to)
+            try expect(changed != primary && CleanInstaller.updatingStreamingSource(in: changed, to: .russian) == nil,
+                       "Streaming preserves metadata with \(reason)")
+        }
+        try expect(CleanInstaller.updatingStreamingSource(in: primary + lines[1], to: .russian) == nil,
+                   "Two active rows are ambiguous")
+
+        // Reuse the finalized test client with a verified app and matching profile.
+        let metadata = game.root.appendingPathComponent(".fsbuild")
+        let config = game.product.appendingPathComponent("WTF/Firestorm.wtf")
+        let profile = try Data(contentsOf: config)
+        let original = try Data(contentsOf: metadata)
+        routing.streamingSource = .russian
+        defer { routing.streamingSource = .primary }
+        try core.prepare(game, locale: "enUS", progress: { _ in })
+        try expect(try Data(contentsOf: metadata) == original, "Selecting RU preserves a custom client's metadata")
+        for key in [CleanInstaller.build, CleanInstaller.cdn] {
+            try write("fixture", to: game.root.appendingPathComponent("Data/config/\(key.prefix(2))/\(key.dropFirst(2).prefix(2))/\(key)"))
+        }
+        try write(primary, to: metadata)
+        _ = try core.check(game)
+        try expect(try Data(contentsOf: metadata) == Data(primary.utf8), "Check does not switch the game CDN")
+        try core.prepare(game, locale: "enUS", progress: { _ in })
+        try expect(try Data(contentsOf: metadata) == Data(russian.utf8), "Preparation updates the CDN on an already prepared game")
+        try expect(try Data(contentsOf: config) == profile, "Switching streaming leaves the login profile intact")
+        routing.streamingSource = .primary
+        try core.prepare(game, locale: "enUS", progress: { _ in })
+        try expect(try Data(contentsOf: metadata) == Data(primary.utf8), "Returning to primary restores the exact original build metadata")
+
+        let outside = game.root.deletingLastPathComponent().appendingPathComponent("external.fsbuild")
+        try fm.moveItem(at: metadata, to: outside)
+        try fm.createSymbolicLink(at: metadata, withDestinationURL: outside)
+        routing.streamingSource = .russian
+        try core.prepare(game, locale: "enUS", progress: { _ in })
+        try expect(try fm.destinationOfSymbolicLink(atPath: metadata.path) == outside.path && Data(contentsOf: outside) == Data(primary.utf8),
+                   "Streaming never replaces a symlink or updates its target outside the game")
+    }
+
     private static func checkDiagnostics() throws {
         var diagnostics = LauncherDiagnostics()
         for code in 1...5 {
@@ -499,6 +587,8 @@ struct CoreTests {
                                         realmStatus: .restricted, loginStatus: .timedOut)
         try expect(report.contains("Launcher version: 1.1.14"), "Diagnostics show launcher version")
         try expect(report.contains("Game build: No client selected"), "Diagnostics work without a client")
+        try expect(report.contains("Streaming preference: \(FirestormRouting.shared.streamingSource.rawValue)"),
+                   "Diagnostics report the streaming preference separately from login and full downloads")
         try expect(report.contains("Silvermoon realm: Online (restricted)") &&
                    report.contains("Login endpoint: Timed out"), "Diagnostics separate realm and endpoint status")
         try expect(report.contains("Start game process failed (Cocoa 4)"), "Diagnostics include a safe error code")

@@ -23,13 +23,35 @@ struct FirestormRouting {
         }
     }
 
-    /// An explicit, experimental choice of regional login name. Firestorm
-    /// can resolve both names to the same address. This does not select a
-    /// world server, change the locale, or configure a system-wide proxy.
+    /// The launcher downloads the starter files from the same CDN that
+    /// WoW reads from .fsbuild. These endpoints never receive login requests.
+    enum StreamingSource: String, CaseIterable {
+        case primary, russian
+
+        var title: String { self == .primary ? L("Primary (HTTP)") : L("Russian mirror (HTTP)") }
+        var host: String { self == .primary ? "57.129.6.7:105" : "212.41.10.248:93" }
+        var server: String { "http://" + host }
+    }
+
+    /// Only the login hostname is configurable here. Windows may contact
+    /// a different peer even when its game log reports this portal.
     enum Portal: String, CaseIterable {
-        case eu, ru
-        var host: String { rawValue + ".mnight.fstorm.eu" }
-        var title: String { self == .eu ? L("EU (default)") : L("RU (experimental)") }
+        case eu, ru, windows
+
+        var host: String {
+            switch self {
+            case .eu, .ru: return rawValue + ".mnight.fstorm.eu"
+            case .windows: return "eu.sl.logon.firestorm-servers.com"
+            }
+        }
+
+        var title: String {
+            switch self {
+            case .eu: return L("EU (default)")
+            case .ru: return L("RU (experimental)")
+            case .windows: return L("Windows portal (experimental)")
+            }
+        }
     }
 
     static let shared = FirestormRouting()
@@ -39,6 +61,7 @@ struct FirestormRouting {
 
     private let defaults: UserDefaults
     private static let sourceKey = "FullGameArchiveSource"
+    private static let streamingKey = "MidnightStreamingSource"
     private static let portalKey = "MidnightLoginRegion"
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -46,6 +69,11 @@ struct FirestormRouting {
     var source: ArchiveSource {
         get { defaults.string(forKey: Self.sourceKey).flatMap(ArchiveSource.init(rawValue:)) ?? .primary }
         nonmutating set { defaults.set(newValue.rawValue, forKey: Self.sourceKey) }
+    }
+
+    var streamingSource: StreamingSource {
+        get { defaults.string(forKey: Self.streamingKey).flatMap(StreamingSource.init(rawValue:)) ?? .primary }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Self.streamingKey) }
     }
 
     var portal: Portal {

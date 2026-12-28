@@ -745,9 +745,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         alert.messageText = L("Connection and downloads")
         let routing = FirestormRouting.shared
         let portals = FirestormRouting.Portal.allCases
+        let streams = FirestormRouting.StreamingSource.allCases
         let sources = FirestormRouting.ArchiveSource.allCases
         let limits = GameDownloadLimit.allCases
-        let width: CGFloat = 360
+        let width: CGFloat = 390
         func setting(_ label: String, _ options: [String], _ selected: Int?, _ action: Selector,
                      _ hint: String, enabled: Bool = true) -> NSStackView {
             let heading = NSTextField(labelWithString: label)
@@ -768,17 +769,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             note.widthAnchor.constraint(equalToConstant: width).isActive = true
             return column([heading, popup, note], spacing: 4)
         }
-        let login = setting(L("Game login region"), portals.map(\.title), portals.firstIndex(of: routing.portal),
+        let login = setting(L("Game login server"), portals.map(\.title), portals.firstIndex(of: routing.portal),
                             #selector(loginRegionChanged(_:)),
-                            L("Applies on the next game launch. RU may use the same server as EU. A separate route for gameplay is not guaranteed."),
+                            L("Applies on the next launch. These names can point to the same server. The Windows option sets only the login address."),
                             enabled: !busy)
+        let streaming = setting(L("Starter files and in-game streaming"), streams.map(\.title),
+                                streams.firstIndex(of: routing.streamingSource), #selector(streamingSourceChanged(_:)),
+                                L("Applies on install, resume or the next launch. Login, full downloads and custom servers in .fsbuild stay unchanged."),
+                                enabled: !busy)
         let archive = setting(L("Full game data"), sources.map(\.title), sources.firstIndex(of: routing.source),
                               #selector(archiveSourceChanged(_:)),
-                              L("Applies when you start or resume a full download. Automatic uses the HTTP mirror for Macs set to Russia. If the mirror fails, the launcher switches to the primary server."))
+                              L("Start or resume to apply. Automatic selects the RU mirror for Macs set to Russia. If the mirror fails, the primary server takes over."))
         let speed = setting(L("Game download speed"), limits.map(\.title),
                             limits.firstIndex(of: GameDownloadPreferences.shared.limit), #selector(downloadLimitChanged(_:)),
                             L("Applies immediately to starter and full downloads."))
-        let controls = column([login, archive, speed], spacing: 16)
+        let controls = column([login, streaming, archive, speed], spacing: 12)
         controls.frame.size = controls.fittingSize
         alert.accessoryView = controls
         alert.addButton(withTitle: L("Done"))
@@ -790,6 +795,12 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard !busy, portals.indices.contains(sender.indexOfSelectedItem) else { return }
         FirestormRouting.shared.portal = portals[sender.indexOfSelectedItem]
         checkNetwork()
+    }
+
+    @objc private func streamingSourceChanged(_ sender: NSPopUpButton) {
+        let streams = FirestormRouting.StreamingSource.allCases
+        guard !busy, streams.indices.contains(sender.indexOfSelectedItem) else { return }
+        FirestormRouting.shared.streamingSource = streams[sender.indexOfSelectedItem]
     }
 
     @objc private func archiveSourceChanged(_ sender: NSPopUpButton) {

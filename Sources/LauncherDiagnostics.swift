@@ -101,6 +101,7 @@ struct LauncherDiagnostics {
             "Silvermoon realm: \(realmStatus.rawValue)",
             "Login endpoint: \(loginStatus.rawValue)",
             "Login region preference: \(FirestormRouting.shared.portal.rawValue.uppercased())",
+            "Streaming preference: \(FirestormRouting.shared.streamingSource.rawValue)",
             "Full download preference: \(FirestormRouting.shared.source.rawValue)",
             "Recent launcher errors (this session):",
         ]

@@ -87,7 +87,7 @@ struct GameInstallation {
         return attrs.isRegularFile == true && (attrs.fileSize ?? 0) > 0
     }
 
-    private static func boundedRead(_ url: URL) throws -> Data {
+    fileprivate static func boundedRead(_ url: URL) throws -> Data {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let data = try file.read(upToCount: 1_048_577) ?? Data()
@@ -127,7 +127,7 @@ final class LauncherCore {
     }
 
     let resources: URL
-    private let routing: FirestormRouting
+    let routing: FirestormRouting
     init(resources: URL = Bundle.main.resourceURL!, routing: FirestormRouting = .shared) {
         self.resources = resources
         self.routing = routing
@@ -209,6 +209,19 @@ final class LauncherCore {
         return process
     }
 
+    /// Called with the installation lock held, after client verification.
+    /// A customized client remains playable without changing its CDN.
+    private func applyStreamingSource(_ game: GameInstallation) throws -> Bool {
+        let url = game.root.appendingPathComponent(".fsbuild")
+        guard try fm.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType == .typeRegular else { return false }
+        guard let metadata = String(data: try GameInstallation.boundedRead(url), encoding: .utf8),
+              let updated = CleanInstaller.updatingStreamingSource(in: metadata, to: routing.streamingSource) else { return false }
+        try requireStopped()
+        try Self.ensureMutablePath(url, root: game.root)
+        try Data(updated.utf8).write(to: url, options: .atomic)
+        return true
+    }
+
     func prepare(_ game: GameInstallation, locale: String, progress: (String) -> Void) throws {
         try validateLocale(locale)
         _ = try GameInstallation.inspect(game.root)
@@ -227,15 +240,14 @@ final class LauncherCore {
         let manifest = try readManifest()
         if (try? verifyFiles(game.app, manifest: manifest)) != nil,
            (try? Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", game.app.path])) != nil {
-            if previous == next {
-                progress(L("Files and settings are already ready."))
-            } else {
+            if previous != next {
                 // WoW can rewrite its profile when it exits. Keep the verified app in place.
                 try requireStopped()
                 try fm.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try next.write(to: config, options: .atomic)
-                progress(L("Game settings updated."))
             }
+            let changedSource = try applyStreamingSource(game)
+            progress(previous != next || changedSource ? L("Game settings updated.") : L("Files and settings are already ready."))
             return
         }
         progress(L("Verifying the bundled client…"))
@@ -260,6 +272,7 @@ final class LauncherCore {
             let state = InstallState(version: game.version, backupID: backup.id, installedAt: Date())
             try JSONEncoder().encode(state).write(to: stateURL(game.root), options: .atomic)
             _ = try Self.run("/usr/bin/codesign", ["--verify", "--deep", "--strict", game.app.path])
+            _ = try applyStreamingSource(game)
             progress(L("Patch installed. Connection settings are ready."))
         } catch {
             var rollbackErrors: [String] = []

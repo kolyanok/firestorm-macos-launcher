@@ -30,7 +30,6 @@ final class CleanInstaller: @unchecked Sendable {
     static let build = "c11d132e14cdbb1ae632620aa3e61aef"
     static let cdn = "4af4fdf8ceef1d69a3df3c5be6712a60"
     static let keyring = "3ca57fe7319a297346440e4d2a03a0cd"
-    static let server = "http://57.129.6.7:105"
     static var defaultDestination: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Games/Firestorm Midnight", isDirectory: true)
     }
@@ -76,6 +75,7 @@ final class CleanInstaller: @unchecked Sendable {
         defer { ProcessInfo.processInfo.endActivity(activity) }
         let fm = FileManager.default
         let destination = destination.standardizedFileURL
+        let source = core.routing.streamingSource
         guard destination.isFileURL, destination.path != "/", !fm.fileExists(atPath: destination.path) else {
             throw LauncherFailure(L("The installation folder already exists. Select it as an existing client or choose a new folder."))
         }
@@ -131,13 +131,14 @@ final class CleanInstaller: @unchecked Sendable {
             if fm.fileExists(atPath: file.path), (try? Self.validate(file, object: object)) == nil { try fm.removeItem(at: file) }
             if !fm.fileExists(atPath: file.path) {
                 let base = finished
-                let url = URL(string: Self.server + "/" + object.relative)!
+                let url = URL(string: source.server + "/" + object.relative)!
                 var lastError: Error?
                 for attempt in 0..<3 {
                     try cancellation.check()
                     do {
                         var estimator = GameDownloadEstimator()
-                        let transfer = StreamDownload(url: url, destination: file, expected: object.size, cancellation: cancellation, objectName: L(object.title)) { received in
+                        let transfer = StreamDownload(url: url, destination: file, expected: object.size,
+                            cancellation: cancellation, objectName: L(object.title), isMirror: source == .russian) { received in
                             let all = base + received
                             let estimate = estimator.sample(completedBytes: received,
                                 remainingBytes: max(0, object.size - received) + remainingAfter[index])
@@ -177,7 +178,7 @@ final class CleanInstaller: @unchecked Sendable {
         progress(.init(message: L("Building the streaming game data…"), completedBytes: total, totalBytes: total, bytesPerSecond: 0))
         let storage = Self.objects.filter { $0.kind == "data" }.map { CASCObject(key: $0.key, file: downloads.appendingPathComponent($0.key)) }
         try CASCStorage.create(in: install.appendingPathComponent("Data/data"), objects: storage)
-        try Self.buildInfo(locale: locale).write(to: install.appendingPathComponent(".fsbuild"), atomically: true, encoding: .utf8)
+        try Self.buildInfo(locale: locale, source: source).write(to: install.appendingPathComponent(".fsbuild"), atomically: true, encoding: .utf8)
         try cancellation.check()
         let stagedGame = try core.finishCleanInstall(in: install, locale: locale) { message in
             progress(.init(message: message, completedBytes: total, totalBytes: total, bytesPerSecond: 0))
@@ -197,10 +198,45 @@ final class CleanInstaller: @unchecked Sendable {
         return game
     }
 
-    static func buildInfo(locale: String) -> String {
+    static func buildInfo(locale: String, source: FirestormRouting.StreamingSource = .primary) -> String {
         let header = "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|CDN Key!HEX:16|Install Key!HEX:16|IM Size!DEC:4|CDN Path!STRING:0|CDN Hosts!STRING:0|CDN Servers!STRING:0|Tags!STRING:0|Armadillo!STRING:0|Last Activated!STRING:0|Version!STRING:0|KeyRing!HEX:16|Product!STRING:0"
         let tags = "OSX x86_64 arm64 EU \(locale) speech:OSX x86_64 arm64 EU \(locale) text"
-        return header + "\n" + ["eu", "1", build, cdn, "", "", "tpr/wow", "57.129.6.7:105", server, tags, "", "", GameInstallation.supportedVersion, keyring, "wow"].joined(separator: "|") + "\n"
+        return header + "\n" + ["eu", "1", build, cdn, "", "", "tpr/wow", source.host, source.server, tags, "", "", GameInstallation.supportedVersion, keyring, "wow"].joined(separator: "|") + "\n"
+    }
+
+    /// Only replace a pair we generated for this exact build. Leave custom
+    /// endpoints, ambiguous rows, other products and line endings untouched.
+    static func updatingStreamingSource(in metadata: String, to source: FirestormRouting.StreamingSource) -> String? {
+        let lines = metadata.split(whereSeparator: \.isNewline)
+        guard let header = lines.first else { return nil }
+        let columns = header.components(separatedBy: "|").map { $0.prefix { $0 != "!" } }
+        guard Set(columns).count == columns.count,
+              let active = columns.firstIndex(of: "Active"), let product = columns.firstIndex(of: "Product"),
+              let branch = columns.firstIndex(of: "Branch"), let version = columns.firstIndex(of: "Version"),
+              let buildKey = columns.firstIndex(of: "Build Key"), let cdnKey = columns.firstIndex(of: "CDN Key"),
+              let path = columns.firstIndex(of: "CDN Path"), let hosts = columns.firstIndex(of: "CDN Hosts"),
+              let servers = columns.firstIndex(of: "CDN Servers") else { return nil }
+
+        var target: (row: Substring, fields: [String])?
+        for line in lines.dropFirst() {
+            let fields = line.components(separatedBy: "|")
+            guard fields.count == columns.count else { return nil }
+            guard fields[active] == "1", fields[product] == "wow" else { continue }
+            guard target == nil else { return nil }
+            target = (line, fields)
+        }
+        guard let target, target.fields[branch] == "eu", target.fields[version] == GameInstallation.supportedVersion,
+              target.fields[buildKey] == build, target.fields[cdnKey] == cdn, target.fields[path] == "tpr/wow",
+              FirestormRouting.StreamingSource.allCases.contains(where: {
+                  $0 != source && target.fields[hosts] == $0.host && target.fields[servers] == $0.server
+              }) else { return nil }
+
+        var fields = target.fields
+        fields[hosts] = source.host
+        fields[servers] = source.server
+        var updated = metadata
+        updated.replaceSubrange(target.row.startIndex..<target.row.endIndex, with: fields.joined(separator: "|"))
+        return updated
     }
 
     private static func validate(_ file: URL, object: RemoteObject) throws {
