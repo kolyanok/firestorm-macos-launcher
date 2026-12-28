@@ -24,7 +24,7 @@ struct FirestormRouting {
     }
 
     /// The launcher downloads the starter files from the same CDN that
-    /// WoW reads from .fsbuild. These endpoints never receive login requests.
+    /// WoW reads from .fsbuild. This selection never changes the login portal.
     enum StreamingSource: String, CaseIterable {
         case primary, russian
 
@@ -33,23 +33,27 @@ struct FirestormRouting {
         var server: String { "http://" + host }
     }
 
-    /// Only the login hostname is configurable here. Windows may contact
-    /// a different peer even when its game log reports this portal.
+    /// Keep the hostname logged by the Windows game distinct from the
+    /// observed RU login peer. Never migrate a saved preference to a new
+    /// login destination. WoW handles sign-in and subsequent realm selection.
     enum Portal: String, CaseIterable {
         case eu, ru, windows
+        case ruProxy = "ru_proxy"
 
         var host: String {
             switch self {
             case .eu, .ru: return rawValue + ".mnight.fstorm.eu"
             case .windows: return "eu.sl.logon.firestorm-servers.com"
+            case .ruProxy: return "212.41.10.248"
             }
         }
 
         var title: String {
             switch self {
             case .eu: return L("EU (default)")
-            case .ru: return L("RU (experimental)")
-            case .windows: return L("Windows portal (experimental)")
+            case .ru: return L("RU hostname (experimental)")
+            case .windows: return L("Windows hostname (experimental)")
+            case .ruProxy: return LF("RU proxy (test) · %@", host)
             }
         }
     }

@@ -85,7 +85,7 @@ enum LauncherDiagnosticExport {
         #"^Launcher build: (?:[0-9]{1,12}|Unknown)$"#,
         #"^Launcher architecture: (?:arm64|x86_64|Unknown)$"#,
         #"^Silvermoon realm: (?:Not checked|Checking|Online|Online \(restricted\)|Offline|Unavailable)$"#,
-        #"^Login region preference: (?:EU|RU|WINDOWS)$"#,
+        #"^Login region preference: (?:EU|RU|WINDOWS|RU_PROXY)$"#,
         #"^Streaming preference: (?:primary|russian)$"#,
         #"^Full download preference: (?:primary|automatic|russian)$"#,
         #"^Login endpoint: (?:Checking|Reachable|Unavailable|Timed out)$"#,

@@ -28,7 +28,7 @@ The launcher offers an optional full download for starter clients. Choose **Down
 - **Pause** keeps progress. Resume with the same installation and game language, including after restarting the launcher.
 - Preloading reduces streaming pauses. Small platform-specific assets and later updates may still download.
 
-If the starter download stalls, open **Manage… → Connection and downloads…** and select **Russian mirror (HTTP)** under **Starter files and in-game streaming**. Resume the install or relaunch the game. The full download, speed limit and experimental login region have [separate settings](docs/convenience-tools.md#connection-and-downloads).
+If the starter download stalls, open **Manage… → Connection and downloads…** and select **Russian mirror (HTTP)** under **Starter files and in-game streaming**. Resume the install or relaunch the game. The full download, speed limit and experimental RU login proxy have [separate settings](docs/convenience-tools.md#connection-and-downloads).
 
 **External SSD:** select a new installation location on the drive. If its filesystem does not support APFS cloning, the launcher creates a growing APFS image beside the chosen location. It does not format the SSD or move an existing client automatically. Both the image and its backing drive need enough free space.
 

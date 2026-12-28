@@ -328,6 +328,23 @@ struct CoreTests {
             try expect(try core.check(game).patched, "The Windows login profile passes verification")
             try expect(try Data(contentsOf: game.root.appendingPathComponent(".fsbuild")) == originalBuild,
                        "Selecting a login portal does not change the CDN")
+            for (saved, host) in [("eu", "eu.mnight.fstorm.eu"), ("ru", "ru.mnight.fstorm.eu"),
+                                  ("windows", "eu.sl.logon.firestorm-servers.com"), ("212.41.10.248", "eu.mnight.fstorm.eu")] {
+                defaults.set(saved, forKey: "MidnightLoginRegion")
+                try expect(routing.portal.host == host, "A saved hostname or invalid preference never opts into the RU proxy")
+            }
+            routing.portal = .ruProxy
+            try expect(FirestormRouting(defaults: defaults).portal == .ruProxy && routing.portal.host == "212.41.10.248",
+                       "The opt-in RU proxy persists as a fixed portal without an embedded port")
+            try expect(try !core.check(game).patched, "The Windows hostname and actual RU login peer are separate choices")
+            try core.prepare(game, locale: "ruRU", progress: { _ in })
+            let proxyConfig = try String(contentsOf: configURL, encoding: .utf8)
+            try expect(proxyConfig == config.replacingOccurrences(of: "eu.mnight.fstorm.eu", with: "212.41.10.248"),
+                       "The RU proxy changes only the portal, preserving locale and unrelated profile lines")
+            try expect(try core.check(game).patched, "The prepared RU proxy profile passes verification")
+            try expect(try Data(contentsOf: game.root.appendingPathComponent(".fsbuild")) == originalBuild &&
+                       routing.streamingSource == .primary && routing.source == .russian,
+                       "The RU login proxy is independent of both download choices")
             routing.portal = .eu
             try core.prepare(game, locale: "ruRU", progress: { _ in })
             try expect(try String(contentsOf: configURL, encoding: .utf8) == config && routing.source == .russian,

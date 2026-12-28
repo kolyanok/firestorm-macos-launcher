@@ -64,6 +64,8 @@ enum LauncherDiagnosticExportTests {
         Silvermoon realm: Online
         Login endpoint: Reachable
         Login region preference: WINDOWS
+        Login region preference: RU_PROXY
+        Login region preference: RU_PROXY private-password
         Full download preference: automatic
         Streaming preference: russian
         Streaming preference: secret-token
@@ -106,6 +108,8 @@ enum LauncherDiagnosticExportTests {
                    "retain mirror fallback events with allowlisted routes")
         try expect(text.contains("Streaming preference: russian") && !text.contains("Streaming preference: secret-token"),
                    "keep only the selected streaming source")
+        try expect(text.contains("Login region preference: RU_PROXY") && !text.contains("RU_PROXY private-password"),
+                   "The RU proxy diagnostic accepts the exact preference label only")
         try expect(text.contains("Login region preference: WINDOWS") && text.contains("Full download preference: automatic"),
                    "keep region preferences without arbitrary strings")
         try expect(text.contains("Cocoa 256 → POSIX 5") && text.contains("Last phase: write_casc"), "summary preserves technical error and phase")

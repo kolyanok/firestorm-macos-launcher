@@ -771,7 +771,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         let login = setting(L("Game login server"), portals.map(\.title), portals.firstIndex(of: routing.portal),
                             #selector(loginRegionChanged(_:)),
-                            L("Applies on the next launch. These names can point to the same server. The Windows option sets only the login address."),
+                            L("Restart WoW to apply. The RU proxy uses the address seen during Windows sign-in. Sign in manually on Mac. If it fails, switch back to EU."),
                             enabled: !busy)
         let streaming = setting(L("Starter files and in-game streaming"), streams.map(\.title),
                                 streams.firstIndex(of: routing.streamingSource), #selector(streamingSourceChanged(_:)),
