@@ -933,7 +933,7 @@ enum CASCStorage {
         }
     }
 
-    private static func spanHeader(key: [UInt8], storedLength: UInt32, offset: UInt64) -> [UInt8] {
+    static func spanHeader(key: [UInt8], storedLength: UInt32, offset: UInt64) -> [UInt8] {
         var header = Array(key.reversed())
         header += littleEndian(storedLength)
         header += [0, 0]
@@ -948,10 +948,13 @@ enum CASCStorage {
         let encodedOffset = littleEndian(table[Int(blteOffset & 15)] ^ blteOffset)
         var folded = [UInt8](repeating: 0, count: 4)
         for index in 0..<header.count { folded[index & 3] ^= header[index] }
+        // The header folds relative to its start, but the offset word is
+        // aligned to the archive. A span can begin at any byte boundary.
         let start = header.count
+        let alignment = Int(offset & 3)
         for index in 0..<4 {
             let lane = (start + index) & 3
-            header.append(folded[lane] ^ encodedOffset[lane])
+            header.append(folded[lane] ^ encodedOffset[(lane + alignment) & 3])
         }
         return header
     }

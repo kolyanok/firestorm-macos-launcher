@@ -8,6 +8,24 @@ enum CASCFullTests {
             guard try value() else { throw LauncherFailure(message) }
             assertions += 1
         }
+        // Native macOS 68974 data.000 headers at all four alignments.
+        // Recover only the inputs from the first 20 bytes of each fixture.
+        let headers: [(UInt64, String)] = [
+            (387_549_668, "000000000000000e7a06884cf66f3b27ba210000000058fc44729060badc"),
+            (296_848_065, "0000000000000067b26eb90d772b74c1c6fc610500009a81cba04bb5c590"),
+            (387_186_498, "000000000000009534d7060f71ae7a68bb10000000007330a182d7abdff8"),
+            (296_841_987, "2dbe2de9b601c54e87d806d0320eab9abe170000000017f01d060b04eec2")
+        ]
+        for (offset, hex) in headers {
+            let expected = stride(from: 0, to: hex.count, by: 2).compactMap {
+                UInt8(hex.dropFirst($0).prefix(2), radix: 16)
+            }
+            try expect(expected.count == 30, "Native span fixture is complete")
+            let key = Array(expected.prefix(16).reversed())
+            let size = expected[16..<20].reversed().reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            try expect(CASCStorage.spanHeader(key: key, storedLength: size, offset: offset) == expected,
+                       "Match the native span at archive offset \(offset)")
+        }
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent("firestorm-full-casc-\(UUID().uuidString)")
         try files.createDirectory(at: root, withIntermediateDirectories: true)

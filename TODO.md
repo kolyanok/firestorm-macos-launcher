@@ -6,6 +6,7 @@
 - [x] **Show manual launcher update results from every tab.** **About launcher → Check for updates…** switches to **Game**, reveals the update panel and shows the result, including when a check is already running. Automatic checks leave the selected tab alone.
 - [x] **Offer the Firestorm D → E data patch on Game.** Keep completed downloads and let players finish a paused D download before updating. Fresh installations use E.
 - [x] **Move RU proxy to Game.** One switch controls login, streaming and game downloads. It defaults to off, including after preview builds. The speed limit stays in **Manage**.
+- [x] **Match native CASC span headers at all four byte alignments.** Applies when writing new archives during installation, preload and data updates.
 
 ## Known limitations
 
