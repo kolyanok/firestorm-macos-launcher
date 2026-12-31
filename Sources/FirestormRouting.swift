@@ -1,87 +1,48 @@
 import Foundation
+import CoreFoundation
 
-/// These settings have separate scopes. Selecting a public archive mirror
-/// must never change where the game connects or redirect arbitrary requests.
+/// One explicit choice controls game traffic. Login, streaming and full
+/// archives still use different endpoints and their own transfer policies.
 struct FirestormRouting {
-    enum ArchiveSource: String, CaseIterable {
-        case primary, automatic, russian
-
-        var title: String {
-            switch self {
-            case .primary: return L("Primary (HTTPS)")
-            case .automatic: return L("Automatic (Mac region)")
-            case .russian: return L("Russian mirror (HTTP)")
-            }
-        }
-
-        func usesMirror(region: String?) -> Bool {
-            switch self {
-            case .primary: return false
-            case .automatic: return region?.uppercased() == "RU"
-            case .russian: return true
-            }
-        }
+    enum ArchiveSource {
+        case primary, russian
     }
 
-    /// The launcher downloads the starter files from the same CDN that
-    /// WoW reads from .fsbuild. This selection never changes the login portal.
-    enum StreamingSource: String, CaseIterable {
+    enum StreamingSource: CaseIterable {
         case primary, russian
 
-        var title: String { self == .primary ? L("Primary (HTTP)") : L("Russian mirror (HTTP)") }
-        var host: String { self == .primary ? "57.129.6.7:105" : "212.41.10.248:93" }
+        var host: String { self == .primary ? "57.129.6.7:105" : "\(FirestormRouting.proxyHost):93" }
         var server: String { "http://" + host }
     }
 
-    /// Keep the hostname logged by the Windows game distinct from the
-    /// observed RU login peer. Never migrate a saved preference to a new
-    /// login destination. WoW handles sign-in and subsequent realm selection.
-    enum Portal: String, CaseIterable {
-        case eu, ru, windows
-        case ruProxy = "ru_proxy"
+    enum Portal {
+        case eu, ruProxy
 
-        var host: String {
-            switch self {
-            case .eu, .ru: return rawValue + ".mnight.fstorm.eu"
-            case .windows: return "eu.sl.logon.firestorm-servers.com"
-            case .ruProxy: return "212.41.10.248"
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .eu: return L("EU (default)")
-            case .ru: return L("RU hostname (experimental)")
-            case .windows: return L("Windows hostname (experimental)")
-            case .ruProxy: return LF("RU proxy (test) · %@", host)
-            }
-        }
+        // WoW and the launcher's reachability check use the standard login port.
+        var host: String { self == .eu ? "eu.mnight.fstorm.eu" : FirestormRouting.proxyHost }
     }
 
     static let shared = FirestormRouting()
-    static var preferRussianMirror: Bool {
-        shared.source.usesMirror(region: Locale.autoupdatingCurrent.region?.identifier)
-    }
+    static var preferRussianMirror: Bool { shared.source == .russian }
 
+    private static let proxyHost = "212.41.10.248"
+    private static let proxyKey = "FirestormRUProxyEnabled"
     private let defaults: UserDefaults
-    private static let sourceKey = "FullGameArchiveSource"
-    private static let streamingKey = "MidnightStreamingSource"
-    private static let portalKey = "MidnightLoginRegion"
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    var source: ArchiveSource {
-        get { defaults.string(forKey: Self.sourceKey).flatMap(ArchiveSource.init(rawValue:)) ?? .primary }
-        nonmutating set { defaults.set(newValue.rawValue, forKey: Self.sourceKey) }
+    /// Ignore the three independent preview preferences. None of them
+    /// granted permission to switch every connection to the proxy.
+    var proxyEnabled: Bool {
+        get {
+            guard let value = defaults.object(forKey: Self.proxyKey) as? NSNumber,
+                  CFGetTypeID(value) == CFBooleanGetTypeID() else { return false }
+            return value.boolValue
+        }
+        nonmutating set { defaults.set(newValue, forKey: Self.proxyKey) }
     }
 
-    var streamingSource: StreamingSource {
-        get { defaults.string(forKey: Self.streamingKey).flatMap(StreamingSource.init(rawValue:)) ?? .primary }
-        nonmutating set { defaults.set(newValue.rawValue, forKey: Self.streamingKey) }
-    }
-
-    var portal: Portal {
-        get { defaults.string(forKey: Self.portalKey).flatMap(Portal.init(rawValue:)) ?? .eu }
-        nonmutating set { defaults.set(newValue.rawValue, forKey: Self.portalKey) }
-    }
+    var source: ArchiveSource { proxyEnabled ? .russian : .primary }
+    var streamingSource: StreamingSource { proxyEnabled ? .russian : .primary }
+    var portal: Portal { proxyEnabled ? .ruProxy : .eu }
 }

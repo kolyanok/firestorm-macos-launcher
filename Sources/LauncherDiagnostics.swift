@@ -28,6 +28,7 @@ struct LauncherDiagnostics {
 
     enum Operation: String {
         case install = "Install game"
+        case gameDataUpdate = "Update game data"
         case fullDownload = "Download full game data"
         case mountVolume = "Prepare APFS game volume"
         case selectClient = "Select client"
@@ -100,9 +101,7 @@ struct LauncherDiagnostics {
             "Supported game build: \(GameInstallation.supportedVersion)",
             "Silvermoon realm: \(realmStatus.rawValue)",
             "Login endpoint: \(loginStatus.rawValue)",
-            "Login region preference: \(FirestormRouting.shared.portal.rawValue.uppercased())",
-            "Streaming preference: \(FirestormRouting.shared.streamingSource.rawValue)",
-            "Full download preference: \(FirestormRouting.shared.source.rawValue)",
+            "RU proxy: \(FirestormRouting.shared.proxyEnabled ? "On" : "Off")",
             "Recent launcher errors (this session):",
         ]
         if let launcherBuild, !launcherBuild.isEmpty, launcherBuild.utf8.count <= 12,

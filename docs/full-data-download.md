@@ -1,17 +1,20 @@
 # Full data preload
 
-The feature uses the official launcher's pinned Midnight 68974 sources:
+WoW **12.0.7.68974** supports Firestorm data revisions D and E. The launcher verifies the SHA-256 of each bundled manifest and checks that the revisions form a continuous chain.
 
-- Base: `https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/full/midnight-68974.json`
-- Delta: `https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/casc-a-to-d/midnight-68974a-68974d.json`
+| Data | Pinned manifest | Build configuration |
+| --- | --- | --- |
+| Base A | [Full](https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/full/midnight-68974.json) | `69a0188874d19c016527bb127d596040` |
+| A → D | [Delta](https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/casc-a-to-d/midnight-68974a-68974d.json) | `c11d132e14cdbb1ae632620aa3e61aef` |
+| D → E | [Delta](https://midnight-1207.launcher-cdn.firestorm-servers.com/68974/casc-d-to-e/midnight-68974d-68974e.json) | `ac493f49389d81dd0baef76d24d01098` |
 
-The bundled manifests are exact snapshots, checked by SHA-256. Base build config `69a0188874d19c016527bb127d596040` must chain to the supported D build `c11d132e14cdbb1ae632620aa3e61aef` and CDN config `4af4fdf8ceef1d69a3df3c5be6712a60`. A newer server build requires updating the pinned plan deliberately.
+A paused D download keeps its original part order and checkpoints. Finish it before applying the [D → E update](launcher-updates.md#firestorm-game-data). Full downloads on E append the D → E common archive. Its language archives are empty.
 
-Select `common`, plus `text` and `speech` matching the game language. `enGB` uses `enUS` packages because the official manifest has no enGB assets. Each part provides a filename, byte size, MD5, BLTE object count and BLTE content byte total. Names cannot contain traversal or separators. Both servers use validated byte ranges. Resumable `.part` files are bounded by the manifest's exact size. A complete part is verified with MD5 before parsing or storage writes.
+For the base and A → D manifests, select `common` plus `text` and `speech` matching the game language. `enGB` uses `enUS` packages because the official manifest has no enGB assets. Each part provides a filename, byte size, MD5, BLTE object count and BLTE content byte total. Names cannot contain traversal or separators. Both servers use validated byte ranges. Resumable `.part` files are bounded by the manifest's exact size. A complete part is verified with MD5 before parsing or storage writes.
 
 ## Archive servers
 
-The default source is the primary HTTPS server above. Only the pinned `.cpatch` files can use Firestorm's optional `http://midnight-1207.launcher-cdn-proxy.firestorm-servers.com` mirror, with the same build and paths. HTTP is unencrypted. The mirror gets no stored credentials or cookies, and redirects are rejected. The launcher always takes file sizes and checksums from the bundled manifests.
+With [Game → RU proxy](convenience-tools.md#connection-and-downloads) off, the launcher uses the primary HTTPS server above. With it on, pinned `.cpatch` files use Firestorm's `http://midnight-1207.launcher-cdn-proxy.firestorm-servers.com` mirror, with the same build and paths. HTTP is unencrypted. The mirror gets no stored credentials or cookies, and redirects are rejected. The launcher always takes file sizes and checksums from the bundled manifests.
 
 A mirror timeout, interrupted transfer or invalid range switches the current run to the primary server at the saved offset. A failed checksum discards that part and retries it from byte zero. Each part has a total budget of three attempts. Pausing and local file errors stop the transfer without switching servers.
 

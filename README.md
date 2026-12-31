@@ -11,13 +11,19 @@ An unofficial native launcher for **Firestorm Midnight / Silvermoon**, supportin
 1. Extract the ZIP and move **Firestorm Launcher.app** to **Applications**.
 2. Open the launcher, choose the game language, and optionally change **Install location…**.
 3. Click **Install**, then **Play** when the starter installation finishes.
-4. Sign in inside WoW. **Type the password manually:** pasted passwords can be read incorrectly by the game client.
+4. Sign in inside WoW. **Type the password manually.** WoW can misread pasted passwords.
 
-The starter download is about **297 MB** and needs at least **3 GB** of free space initially. More game data downloads during play. The first launch can take several minutes while the WoW icon bounces in the Dock; wait for the window instead of opening more copies.
+The starter download is about **297 MB** and needs at least **3 GB** of free space initially. More game data downloads during play. The first launch can take several minutes while the WoW icon bounces in the Dock. Wait for the game window.
 
 Already installed? Use **Locate game…** to select the folder containing `Data` and `_midnight_`, or the `World of Warcraft.app` inside it. The game build must match **12.0.7.68974**. Keep the application inside `_midnight_` so it can find its Data folder.
 
 If macOS blocks opening, use **System Settings → Privacy & Security → Open Anyway**. Releases are ad hoc signed and are not notarized by Apple.
+
+## Update an existing game
+
+Launcher **1.1.22** offers Firestorm’s **D → E** data patch on **Game** for eligible installations. Install it when prompted or choose **Later** and return to **Game**. If you paused a full download on D, finish it first.
+
+The patch downloads about **402 MB** and needs **2 GB** of free space. It keeps your full download and leaves WoW at **12.0.7.68974**. No reinstall is needed. New installations start on E.
 
 ## Download game data in advance
 
@@ -28,7 +34,7 @@ The launcher offers an optional full download for starter clients. Choose **Down
 - **Pause** keeps progress. Resume with the same installation and game language, including after restarting the launcher.
 - Preloading reduces streaming pauses. Small platform-specific assets and later updates may still download.
 
-If the starter download stalls, open **Manage… → Connection and downloads…** and select **Russian mirror (HTTP)** under **Starter files and in-game streaming**. Resume the install or relaunch the game. The full download, speed limit and experimental RU login proxy have [separate settings](docs/convenience-tools.md#connection-and-downloads).
+If login or downloads stall, close WoW and pause any transfer. Turn on **Game → RU proxy**, then resume or launch the game. This [single switch](docs/convenience-tools.md#connection-and-downloads) covers login, streaming and game downloads. It defaults to **off** even after a preview build, so the launcher uses Firestorm’s regular servers. Adjust the limit under **Manage… → Game download speed…**.
 
 **External SSD:** select a new installation location on the drive. If its filesystem does not support APFS cloning, the launcher creates a growing APFS image beside the chosen location. It does not format the SSD or move an existing client automatically. Both the image and its backing drive need enough free space.
 
@@ -55,8 +61,6 @@ On macOS, you can buy Firestorm Points only on the [Firestorm website](https://f
 ## Updates and support
 
 Choose **About launcher → Check for updates…** from any tab to see progress and the result on **Game**. Background checks leave the selected tab alone. Updates replace the launcher app and preserve installed games, settings and add-ons. If the updater cannot connect to GitHub, quit the launcher and replace the app manually from the latest release.
-
-The launcher stays pinned to the supported game build; a launcher update does not automatically upgrade WoW to a different build.
 
 **Manage… → Logs** opens the selected game's `_midnight_/Logs` folder. For installation or drive problems, choose **Download log** or **APFS volume log** in the same menu.
 

@@ -2,6 +2,20 @@ import Foundation
 
 enum CoreTranslations {
     static let russian: [String: String] = [
+        "Install the game update before starting a new full download.": "Сначала обновите игру, затем запустите полную загрузку.",
+        "Game update available · 68974e": "Доступно обновление игры · 68974e",
+        "Install game update": "Обновить игру",
+        "Download about 402 MB to update your existing game. Your downloaded data, settings and add-ons will be kept. Allow 2 GB of free space.": "Нужно скачать около 402 МБ. Уже загруженные данные, настройки и аддоны сохранятся. Потребуется 2 ГБ свободного места.",
+        "Downloading Firestorm game data 68974e…": "Загрузка обновления Firestorm 68974e…",
+        "Installing Firestorm game data 68974e…": "Установка обновления Firestorm 68974e…",
+        "Game data updated to 68974e. Ready to play.": "Игра обновлена до 68974e. Можно играть.",
+        "Game update paused. Downloaded parts are saved.": "Обновление приостановлено. Скачанные части сохранены.",
+        "Click Install game update to resume. Keep World of Warcraft closed.": "Нажмите «Обновить игру», чтобы продолжить. До конца обновления не запускайте World of Warcraft.",
+        "Finish the paused full download before installing the update.": "Завершите приостановленную полную загрузку, затем установите обновление.",
+        "The game update requires an APFS volume with file cloning support.": "Для обновления игры нужен том APFS с поддержкой клонирования файлов.",
+        "The game data update needs 2 GB of free space.": "Для обновления игры требуется 2 ГБ свободного места.",
+        "The installation changed during the update. Check the game and try again.": "Во время обновления файлы игры изменились. Проверьте клиент и повторите попытку.",
+        "The game update folder contains unexpected files.": "В папке обновления игры найдены посторонние файлы.",
         "Could not determine free space on the selected installation volume.": "Не удалось определить свободное место на выбранном диске для установки.",
         "Full data download requires an APFS game volume. On exFAT, mount an APFS disk image and install the game inside it.": "Для полной загрузки нужен игровой том APFS. На диске exFAT создайте и подключите образ APFS, затем установите игру внутрь него.",
         "The full download manifests do not match the supported game build.": "Манифесты полной загрузки не соответствуют поддерживаемой сборке игры.",

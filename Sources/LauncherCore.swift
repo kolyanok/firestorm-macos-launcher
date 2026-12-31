@@ -87,7 +87,7 @@ struct GameInstallation {
         return attrs.isRegularFile == true && (attrs.fileSize ?? 0) > 0
     }
 
-    fileprivate static func boundedRead(_ url: URL) throws -> Data {
+    static func boundedRead(_ url: URL) throws -> Data {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let data = try file.read(upToCount: 1_048_577) ?? Data()

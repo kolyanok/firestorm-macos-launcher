@@ -4,9 +4,13 @@ The **Game** screen keeps installation, client selection, game language and Play
 
 ## Install or select
 
-For a new installation, choose the game language and optionally change **Install location…**, then click **Install**. The starter download is about 297 MB. For an existing installation, choose **Locate game…** and select its root containing `Data` and `_midnight_`.
+For a new installation, choose the game language and optionally change **Install location…**, then click **Install**. The starter download is about 297 MB and includes revision E. For an existing installation, choose **Locate game…** and select its root containing `Data` and `_midnight_`.
 
-The full-data panel is hidden until a client is available. A paused download in a managed image keeps its resume action so the launcher can reconnect the image before continuing. The three-second game observer assigns the button's final enabled state once; it no longer briefly enables an unavailable button before disabling it.
+If **Game** offers a [Firestorm data update](launcher-updates.md#firestorm-game-data), install it now or choose **Later**. Finish any paused full download on revision D first.
+
+If you have trouble connecting, close WoW and pause any transfer. The **RU proxy** switch is beside the login status on **Game**, even before installation. Enable it and resume with the same folder and language, or launch WoW again. Turn it off to return to [Firestorm’s regular servers](convenience-tools.md#connection-and-downloads).
+
+The full-data panel appears once a client is available. Resuming a paused download in a managed image can reconnect the image first.
 
 ## Download data before playing
 

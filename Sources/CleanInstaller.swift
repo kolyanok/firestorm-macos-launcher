@@ -27,8 +27,12 @@ final class InstallCancellation: @unchecked Sendable {
 // Instances hold only the immutable core/resource location; installation state
 // is local to install(), and file locks serialize writes to each destination.
 final class CleanInstaller: @unchecked Sendable {
-    static let build = "c11d132e14cdbb1ae632620aa3e61aef"
-    static let cdn = "4af4fdf8ceef1d69a3df3c5be6712a60"
+    static let build = "ac493f49389d81dd0baef76d24d01098"
+    static let cdn = "e58f34f2917a400414c9e357a39035c9"
+    static let previousBuild = "c11d132e14cdbb1ae632620aa3e61aef"
+    static let previousCDN = "4af4fdf8ceef1d69a3df3c5be6712a60"
+    static let installKey = "a7f469b9f1739b602fa2ee2884d20a03"
+    static let streamingKey = "7ac790546c072d13be600ca6174e0e02"
     static let keyring = "3ca57fe7319a297346440e4d2a03a0cd"
     static var defaultDestination: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Games/Firestorm Midnight", isDirectory: true)
@@ -39,7 +43,7 @@ final class CleanInstaller: @unchecked Sendable {
         return destination.deletingLastPathComponent().appendingPathComponent(".firestorm-download-\(identity)", isDirectory: true)
     }
 
-    private struct RemoteObject {
+    struct RemoteObject {
         let key: String
         let size: Int64
         let kind: String
@@ -51,15 +55,15 @@ final class CleanInstaller: @unchecked Sendable {
         let version: String
         let locale: String
     }
-    private static let objects: [RemoteObject] = [
+    static let objects: [RemoteObject] = [
         .init(key: build, size: 87_634, kind: "config", title: "build configuration"),
         .init(key: cdn, size: 56_208, kind: "config", title: "CDN configuration"),
         .init(key: keyring, size: 56, kind: "config", title: "content keys"),
-        .init(key: "8dbc6fd0f675ed19ad9e140fe2cf6728", size: 184_694_766, kind: "data", title: "content index"),
-        .init(key: "8ee05b52db9f4fa8f1ea0b8ed4bfa913", size: 49_765_710, kind: "data", title: "world file index"),
-        .init(key: "05baf62179a725f8df952a6bcde55246", size: 34_947, kind: "data", title: "client file index"),
-        .init(key: "a7f469b9f1739b602fa2ee2884d20a03", size: 22_368, kind: "data", title: "installation metadata"),
-        .init(key: "7d21378c518036e39d06a214b2110539", size: 62_311_242, kind: "data", title: "streaming manifest")
+        .init(key: "5b348c6039621be391671a6f21360834", size: 184_703_135, kind: "data", title: "content index"),
+        .init(key: "d9da2f9d509a001078d9cbb8134db2ce", size: 49_767_779, kind: "data", title: "world file index"),
+        .init(key: "55a24e306edfde382d34111b9cde9cea", size: 34_944, kind: "data", title: "client file index"),
+        .init(key: installKey, size: 22_368, kind: "data", title: "installation metadata"),
+        .init(key: streamingKey, size: 62_313_611, kind: "data", title: "streaming manifest")
         // SIZE is auxiliary metadata, not a required storage-open payload. Keep
         // its reference in the unmodified build config for the game streamer.
         // Requiring it here blocked installation after all starter files arrived.
@@ -115,16 +119,57 @@ final class CleanInstaller: @unchecked Sendable {
         try LauncherCore.ensureMutablePath(downloads, root: stage)
         try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
         let total = Self.objects.reduce(Int64(0)) { $0 + $1.size }
+        try Self.download(Self.objects, to: downloads, stage: stage, source: source, cancellation: cancellation, progress: progress)
+        try cancellation.check()
+        let install = stage.appendingPathComponent("client", isDirectory: true)
+        try LauncherCore.ensureMutablePath(install, root: stage)
+        // This is only our uncommitted staging tree; checked downloads stay intact.
+        if fm.fileExists(atPath: install.path) { try fm.removeItem(at: install) }
+        try fm.createDirectory(at: install, withIntermediateDirectories: false)
+        for object in Self.objects where object.kind == "config" {
+            let relative = "Data/config/\(object.key.prefix(2))/\(object.key.dropFirst(2).prefix(2))/\(object.key)"
+            let target = install.appendingPathComponent(relative)
+            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.copyItem(at: downloads.appendingPathComponent(object.key), to: target)
+        }
+        progress(.init(message: L("Building the streaming game data…"), completedBytes: total, totalBytes: total, bytesPerSecond: 0))
+        let storage = Self.objects.filter { $0.kind == "data" }.map { CASCObject(key: $0.key, file: downloads.appendingPathComponent($0.key)) }
+        try CASCStorage.create(in: install.appendingPathComponent("Data/data"), objects: storage)
+        try Self.buildInfo(locale: locale, source: source).write(to: install.appendingPathComponent(".fsbuild"), atomically: true, encoding: .utf8)
+        try cancellation.check()
+        let stagedGame = try core.finishCleanInstall(in: install, locale: locale) { message in
+            progress(.init(message: message, completedBytes: total, totalBytes: total, bytesPerSecond: 0))
+        }
+        try cancellation.check()
+        guard !fm.fileExists(atPath: destination.path) else { throw LauncherFailure(L("The destination folder appeared during installation. Choose another folder.")) }
+        try fm.moveItem(at: install, to: destination)
+        // finishCleanInstall already validated this exact tree. After its atomic
+        // move the transaction is committed; do not expose a new throwing step.
+        let product = destination.appendingPathComponent("_midnight_",isDirectory:true)
+        let game = GameInstallation(root:destination, product:product,
+                                    app:product.appendingPathComponent("World of Warcraft.app",isDirectory:true),
+                                    version:stagedGame.version)
+        // Download cache is owned by this completed transaction, never user Data.
+        try? fm.removeItem(at: stage)
+        progress(.init(message: L("Installed. Click Play; the game streams additional world assets from Firestorm as needed."), completedBytes: total, totalBytes: total, bytesPerSecond: 0))
+        return game
+    }
+
+    static func download(_ objects: [RemoteObject], to downloads: URL, stage: URL,
+                         source: FirestormRouting.StreamingSource, cancellation: InstallCancellation,
+                         progress: @escaping (InstallProgress) -> Void) throws {
+        let fm = FileManager.default
+        let total = objects.reduce(Int64(0)) { $0 + $1.size }
         var finished: Int64 = 0
-        var remainingAfter = [Int64](repeating: 0, count: Self.objects.count)
+        var remainingAfter = [Int64](repeating: 0, count: objects.count)
         var remaining: Int64 = 0
-        for index in Self.objects.indices.reversed() {
+        for index in objects.indices.reversed() {
             remainingAfter[index] = remaining
-            let object = Self.objects[index]
+            let object = objects[index]
             remaining += GameDownloadEstimator.remainingBytes(expected: object.size,
                 destination: downloads.appendingPathComponent(object.key))
         }
-        for (index, object) in Self.objects.enumerated() {
+        for (index, object) in objects.enumerated() {
             try cancellation.check()
             let file = downloads.appendingPathComponent(object.key)
             try LauncherCore.ensureMutablePath(file, root: stage)
@@ -163,39 +208,6 @@ final class CleanInstaller: @unchecked Sendable {
             finished += object.size
             progress(.init(message: LF("Downloaded %@.", L(object.title)), completedBytes: finished, totalBytes: total, bytesPerSecond: 0))
         }
-        try cancellation.check()
-        let install = stage.appendingPathComponent("client", isDirectory: true)
-        try LauncherCore.ensureMutablePath(install, root: stage)
-        // This is only our uncommitted staging tree; checked downloads stay intact.
-        if fm.fileExists(atPath: install.path) { try fm.removeItem(at: install) }
-        try fm.createDirectory(at: install, withIntermediateDirectories: false)
-        for object in Self.objects where object.kind == "config" {
-            let relative = "Data/config/\(object.key.prefix(2))/\(object.key.dropFirst(2).prefix(2))/\(object.key)"
-            let target = install.appendingPathComponent(relative)
-            try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fm.copyItem(at: downloads.appendingPathComponent(object.key), to: target)
-        }
-        progress(.init(message: L("Building the streaming game data…"), completedBytes: total, totalBytes: total, bytesPerSecond: 0))
-        let storage = Self.objects.filter { $0.kind == "data" }.map { CASCObject(key: $0.key, file: downloads.appendingPathComponent($0.key)) }
-        try CASCStorage.create(in: install.appendingPathComponent("Data/data"), objects: storage)
-        try Self.buildInfo(locale: locale, source: source).write(to: install.appendingPathComponent(".fsbuild"), atomically: true, encoding: .utf8)
-        try cancellation.check()
-        let stagedGame = try core.finishCleanInstall(in: install, locale: locale) { message in
-            progress(.init(message: message, completedBytes: total, totalBytes: total, bytesPerSecond: 0))
-        }
-        try cancellation.check()
-        guard !fm.fileExists(atPath: destination.path) else { throw LauncherFailure(L("The destination folder appeared during installation. Choose another folder.")) }
-        try fm.moveItem(at: install, to: destination)
-        // finishCleanInstall already validated this exact tree. After its atomic
-        // move the transaction is committed; do not expose a new throwing step.
-        let product = destination.appendingPathComponent("_midnight_",isDirectory:true)
-        let game = GameInstallation(root:destination, product:product,
-                                    app:product.appendingPathComponent("World of Warcraft.app",isDirectory:true),
-                                    version:stagedGame.version)
-        // Download cache is owned by this completed transaction, never user Data.
-        try? fm.removeItem(at: stage)
-        progress(.init(message: L("Installed. Click Play; the game streams additional world assets from Firestorm as needed."), completedBytes: total, totalBytes: total, bytesPerSecond: 0))
-        return game
     }
 
     static func buildInfo(locale: String, source: FirestormRouting.StreamingSource = .primary) -> String {
@@ -207,36 +219,9 @@ final class CleanInstaller: @unchecked Sendable {
     /// Only replace a pair we generated for this exact build. Leave custom
     /// endpoints, ambiguous rows, other products and line endings untouched.
     static func updatingStreamingSource(in metadata: String, to source: FirestormRouting.StreamingSource) -> String? {
-        let lines = metadata.split(whereSeparator: \.isNewline)
-        guard let header = lines.first else { return nil }
-        let columns = header.components(separatedBy: "|").map { $0.prefix { $0 != "!" } }
-        guard Set(columns).count == columns.count,
-              let active = columns.firstIndex(of: "Active"), let product = columns.firstIndex(of: "Product"),
-              let branch = columns.firstIndex(of: "Branch"), let version = columns.firstIndex(of: "Version"),
-              let buildKey = columns.firstIndex(of: "Build Key"), let cdnKey = columns.firstIndex(of: "CDN Key"),
-              let path = columns.firstIndex(of: "CDN Path"), let hosts = columns.firstIndex(of: "CDN Hosts"),
-              let servers = columns.firstIndex(of: "CDN Servers") else { return nil }
-
-        var target: (row: Substring, fields: [String])?
-        for line in lines.dropFirst() {
-            let fields = line.components(separatedBy: "|")
-            guard fields.count == columns.count else { return nil }
-            guard fields[active] == "1", fields[product] == "wow" else { continue }
-            guard target == nil else { return nil }
-            target = (line, fields)
-        }
-        guard let target, target.fields[branch] == "eu", target.fields[version] == GameInstallation.supportedVersion,
-              target.fields[buildKey] == build, target.fields[cdnKey] == cdn, target.fields[path] == "tpr/wow",
-              FirestormRouting.StreamingSource.allCases.contains(where: {
-                  $0 != source && target.fields[hosts] == $0.host && target.fields[servers] == $0.server
-              }) else { return nil }
-
-        var fields = target.fields
-        fields[hosts] = source.host
-        fields[servers] = source.server
-        var updated = metadata
-        updated.replaceSubrange(target.row.startIndex..<target.row.endIndex, with: fields.joined(separator: "|"))
-        return updated
+        guard let info = GameBuildMetadata(metadata) else { return nil }
+        let updated = info.updating(to: info.revision, source: source)
+        return updated == metadata ? nil : updated
     }
 
     private static func validate(_ file: URL, object: RemoteObject) throws {

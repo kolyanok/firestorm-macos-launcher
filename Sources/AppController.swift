@@ -76,6 +76,11 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private var pageTitle = NSTextField(labelWithString: "Midnight")
     private var clientOptions = NSButton()
     private var fullDataPanel: NSView?
+    private var fullDataHeading: NSTextField?
+    private var offeredUpdatesThisSession = Set<String>()
+    private var updateSummary: String {
+        L("Download about 402 MB to update your existing game. Your downloaded data, settings and add-ons will be kept. Allow 2 GB of free space.")
+    }
     private var fullDataSummary = NSTextField(wrappingLabelWithString: "")
     private var dataStatus = NSTextField(labelWithString: "")
     private var guidanceState: LauncherGuidance.InstallationState?
@@ -88,6 +93,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private var path = NSTextField(wrappingLabelWithString: L("Choose an existing game folder containing Data and _midnight_."))
     private var status = NSTextField(wrappingLabelWithString: L("Install the game or choose an existing client to begin."))
     private var network = NSTextField(labelWithString: L("●  Checking login endpoint…"))
+    private var proxySwitch = NSSwitch()
     private var badge = NSTextField(labelWithString: L("NO GAME SELECTED"))
     private var detail = NSTextField(wrappingLabelWithString: "")
     private var language = NSPopUpButton()
@@ -276,6 +282,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         path = NSTextField(wrappingLabelWithString: "")
         status = NSTextField(wrappingLabelWithString: L("Install the game or choose an existing client to begin."))
         network = NSTextField(labelWithString: L("●  Checking login endpoint…"))
+        proxySwitch = NSSwitch()
         badge = NSTextField(labelWithString: L("NO GAME SELECTED"))
         detail = NSTextField(wrappingLabelWithString: "")
         language = NSPopUpButton()
@@ -366,6 +373,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let header = row([pageTitle, headerSpacer, clientOptions])
         network.font = .systemFont(ofSize: 11)
         network.textColor = muted
+        let connectionSpacer = NSView()
+        connectionSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let proxyLabel = label(L("RU proxy"), size: 12, weight: .medium)
+        let proxyHelp = L("Use the Russian proxy for game login, streaming and downloads. Turn it off to use the regular Firestorm servers.")
+        proxyLabel.toolTip = proxyHelp
+        proxySwitch.controlSize = .small
+        proxySwitch.state = FirestormRouting.shared.proxyEnabled ? .on : .off
+        proxySwitch.target = self
+        proxySwitch.action = #selector(proxyChanged(_:))
+        proxySwitch.setAccessibilityLabel(L("RU proxy"))
+        proxySwitch.setAccessibilityHelp(proxyHelp)
+        proxySwitch.toolTip = proxyHelp
+        let connectionRow = row([network, connectionSpacer, proxyLabel, proxySwitch])
         badge.font = .systemFont(ofSize: 10, weight: .semibold)
         badge.textColor = amber
         path.font = .systemFont(ofSize: 11)
@@ -401,13 +421,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         fullDataSummary.font = .systemFont(ofSize: 11)
         fullDataSummary.textColor = muted
         fullDataSummary.maximumNumberOfLines = 3
-        let fullStack = column([label(L("Download before playing"), size: 14, weight: .semibold), fullDataSummary, fullData], spacing: 8)
+        let heading = label(L("Download before playing"), size: 14, weight: .semibold)
+        fullDataHeading = heading
+        let fullStack = column([heading, fullDataSummary, fullData], spacing: 8)
         pin(fullStack, in: fullPanel, insets: 18)
         let signInTip = NSTextField(wrappingLabelWithString: L("Sign-in tip: type your password manually in World of Warcraft. Pasted passwords may be read incorrectly."))
         signInTip.font = .systemFont(ofSize: 11)
         signInTip.textColor = muted
         signInTip.maximumNumberOfLines = 3
-        let main = column([updates, network, clientCard, fullPanel, signInTip], spacing: 16)
+        let main = column([updates, connectionRow, clientCard, fullPanel, signInTip], spacing: 16)
         main.detachesHiddenViews = true
         let gameScroll = makeScrollPane(main)
         let newsBody = column([news, fixes], spacing: 24)
@@ -467,6 +489,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             footer.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
             footer.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
             updates.widthAnchor.constraint(equalTo: main.widthAnchor),
+            connectionRow.widthAnchor.constraint(equalTo: main.widthAnchor),
             clientCard.widthAnchor.constraint(equalTo: main.widthAnchor),
             fullPanel.widthAnchor.constraint(equalTo: main.widthAnchor),
             fullDataSummary.widthAnchor.constraint(equalTo: fullStack.widthAnchor),
@@ -635,6 +658,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let controlsEnabled = !busy && !updates.isPreparing
         for b in mutationButtons where b.isEnabled != controlsEnabled { b.isEnabled = controlsEnabled }
         let anyGameIsRunning = gameProcess?.isRunning == true || game?.isTerminated == false || LauncherCore.gameIsRunning()
+        proxySwitch.isEnabled = controlsEnabled && !anyGameIsRunning
         if !busy, !anyGameIsRunning,
            status.stringValue == L("Close all running copies of World of Warcraft first.") {
             log(L("World of Warcraft is no longer running. You can try again."))
@@ -643,19 +667,22 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let fullDataRoot = selected?.root ?? (managedVolumeRecord != nil ? managedDestination : nil)
         let currentGuidance = guidanceRoot == selected?.root && guidanceLocale == locale ? guidanceState : nil
         let completed = currentGuidance?.fullDataInstalled == true
-        let canShowDownload = (selected != nil && currentGuidance?.isAvailable == true || managedFullResume) && !completed
+        let patch = currentGuidance?.updateAvailable == true
+        let resume = currentGuidance?.fullDownloadPending == true || (fullDataRoot == pausedFullDataRoot && pausedFullDataRoot != nil)
+        let canShowDownload = (selected != nil && currentGuidance?.isAvailable == true || managedFullResume) && (!completed || patch)
+        fullDataHeading?.stringValue = patch ? L("Game update available · 68974e") : L("Download before playing")
         fullDataPanel?.isHidden = !canShowDownload
         let downloadEnabled = controlsEnabled && canShowDownload && !anyGameIsRunning
         if fullDataButton?.isEnabled != downloadEnabled { fullDataButton?.isEnabled = downloadEnabled }
-        let downloadTitle = fullDataRoot == pausedFullDataRoot && pausedFullDataRoot != nil ? L("Resume full data download") : L("Download full game data")
+        let downloadTitle = patch ? L("Install game update") : resume ? L("Resume full data download") : L("Download full game data")
         if fullDataButton?.title != downloadTitle { fullDataButton?.title = downloadTitle }
-        fullDataSummary.stringValue = fullDataRoot == pausedFullDataRoot && pausedFullDataRoot != nil
+        fullDataSummary.stringValue = patch ? updateSummary : resume
             ? L("Downloaded parts are saved. Resume with the same game language; you can pause again at any time.")
             : L("Preload about 130 GB to reduce downloads while playing. Allow about 132 GB of additional free space. You can pause and resume.")
         dataStatus.isHidden = selected == nil || currentGuidance == nil
         dataStatus.stringValue = completed ? L("✓ Full game data installed") : L("Starter data · more assets download while playing")
         dataStatus.textColor = completed ? .systemGreen : muted
-        fullDataButton?.toolTip = anyGameIsRunning ? L("Close all running copies of World of Warcraft first.") : L("Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.")
+        fullDataButton?.toolTip = anyGameIsRunning ? L("Close all running copies of World of Warcraft first.") : patch ? updateSummary : L("Download about 130 GB from Firestorm for the selected language. Requires APFS and about 132 GB of additional free space. Small macOS-specific assets may still stream. Close World of Warcraft first. Downloads resume if interrupted.")
         language.isEnabled = controlsEnabled
         interfaceLanguage.isEnabled = controlsEnabled
         play.isEnabled = controlsEnabled
@@ -696,7 +723,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         item(L("Copy diagnostics"), #selector(copyDiagnostics))
         item(L("Export diagnostics…"), #selector(exportDiagnostics))
         item(L("Storage details…"), #selector(showStorageDetails))
-        item(L("Connection and downloads…"), #selector(showDownloadSettings))
+        item(L("Game download speed…"), #selector(showDownloadSettings))
         item(L("Report a problem ↗"), #selector(reportIssue))
         item(L("Help"), #selector(showHelp))
         item(L("Firestorm website ↗"), #selector(openSite))
@@ -739,74 +766,33 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         NSWorkspace.shared.open(URL(string: "https://github.com/kolyanok/firestorm-macos-launcher/issues/new")!)
     }
 
-    @objc private func showDownloadSettings() {
-        guard window.attachedSheet == nil else { return }
-        let alert = NSAlert()
-        alert.messageText = L("Connection and downloads")
-        let routing = FirestormRouting.shared
-        let portals = FirestormRouting.Portal.allCases
-        let streams = FirestormRouting.StreamingSource.allCases
-        let sources = FirestormRouting.ArchiveSource.allCases
-        let limits = GameDownloadLimit.allCases
-        let width: CGFloat = 390
-        func setting(_ label: String, _ options: [String], _ selected: Int?, _ action: Selector,
-                     _ hint: String, enabled: Bool = true) -> NSStackView {
-            let heading = NSTextField(labelWithString: label)
-            heading.font = .systemFont(ofSize: 13, weight: .semibold)
-            let popup = NSPopUpButton()
-            popup.addItems(withTitles: options)
-            popup.menu?.autoenablesItems = false
-            popup.selectItem(at: selected ?? 0)
-            popup.target = self
-            popup.action = action
-            popup.isEnabled = enabled
-            popup.setAccessibilityLabel(label)
-            let note = NSTextField(wrappingLabelWithString: hint)
-            note.font = .systemFont(ofSize: 12)
-            note.textColor = .secondaryLabelColor
-            note.preferredMaxLayoutWidth = width
-            popup.widthAnchor.constraint(equalToConstant: width).isActive = true
-            note.widthAnchor.constraint(equalToConstant: width).isActive = true
-            return column([heading, popup, note], spacing: 4)
+    @objc private func proxyChanged(_ sender: NSSwitch) {
+        guard !busy, !updates.isPreparing, gameProcess?.isRunning != true,
+              game?.isTerminated != false, !LauncherCore.gameIsRunning() else {
+            sender.state = FirestormRouting.shared.proxyEnabled ? .on : .off
+            updateButtons()
+            return
         }
-        let login = setting(L("Game login server"), portals.map(\.title), portals.firstIndex(of: routing.portal),
-                            #selector(loginRegionChanged(_:)),
-                            L("Restart WoW to apply. The RU proxy uses the address seen during Windows sign-in. Sign in manually on Mac. If it fails, switch back to EU."),
-                            enabled: !busy)
-        let streaming = setting(L("Starter files and in-game streaming"), streams.map(\.title),
-                                streams.firstIndex(of: routing.streamingSource), #selector(streamingSourceChanged(_:)),
-                                L("Applies on install, resume or the next launch. Login, full downloads and custom servers in .fsbuild stay unchanged."),
-                                enabled: !busy)
-        let archive = setting(L("Full game data"), sources.map(\.title), sources.firstIndex(of: routing.source),
-                              #selector(archiveSourceChanged(_:)),
-                              L("Start or resume to apply. Automatic selects the RU mirror for Macs set to Russia. If the mirror fails, the primary server takes over."))
-        let speed = setting(L("Game download speed"), limits.map(\.title),
-                            limits.firstIndex(of: GameDownloadPreferences.shared.limit), #selector(downloadLimitChanged(_:)),
-                            L("Applies immediately to starter and full downloads."))
-        let controls = column([login, streaming, archive, speed], spacing: 12)
-        controls.frame.size = controls.fittingSize
-        alert.accessoryView = controls
-        alert.addButton(withTitle: L("Done"))
-        alert.beginSheetModal(for: window)
-    }
-
-    @objc private func loginRegionChanged(_ sender: NSPopUpButton) {
-        let portals = FirestormRouting.Portal.allCases
-        guard !busy, portals.indices.contains(sender.indexOfSelectedItem) else { return }
-        FirestormRouting.shared.portal = portals[sender.indexOfSelectedItem]
+        FirestormRouting.shared.proxyEnabled = sender.state == .on
         checkNetwork()
     }
 
-    @objc private func streamingSourceChanged(_ sender: NSPopUpButton) {
-        let streams = FirestormRouting.StreamingSource.allCases
-        guard !busy, streams.indices.contains(sender.indexOfSelectedItem) else { return }
-        FirestormRouting.shared.streamingSource = streams[sender.indexOfSelectedItem]
-    }
-
-    @objc private func archiveSourceChanged(_ sender: NSPopUpButton) {
-        let sources = FirestormRouting.ArchiveSource.allCases
-        guard sources.indices.contains(sender.indexOfSelectedItem) else { return }
-        FirestormRouting.shared.source = sources[sender.indexOfSelectedItem]
+    @objc private func showDownloadSettings() {
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = L("Game download speed")
+        alert.informativeText = L("Applies immediately to starter and full downloads.")
+        let limits = GameDownloadLimit.allCases
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 26), pullsDown: false)
+        popup.addItems(withTitles: limits.map(\.title))
+        popup.menu?.autoenablesItems = false
+        popup.selectItem(at: limits.firstIndex(of: GameDownloadPreferences.shared.limit) ?? 0)
+        popup.target = self
+        popup.action = #selector(downloadLimitChanged(_:))
+        popup.setAccessibilityLabel(L("Game download speed"))
+        alert.accessoryView = popup
+        alert.addButton(withTitle: L("Done"))
+        alert.beginSheetModal(for: window)
     }
 
     @objc private func downloadLimitChanged(_ sender: NSPopUpButton) {
@@ -1102,9 +1088,15 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             windowIsVisible: window.isVisible
         )
         let suppressed = Set(UserDefaults.standard.stringArray(forKey: "SuppressedFullDataOffers") ?? [])
-        guard LauncherGuidance.shouldOfferFullData(state, context: context, suppressed: suppressed,
-                                                   offeredThisSession: offeredFullDataThisSession) else {
-            if state.fullDataInstalled || suppressed.contains(state.identity) || offeredFullDataThisSession.contains(state.identity) {
+        let patch = state.updateAvailable
+        let shouldOffer = patch
+            ? LauncherGuidance.shouldOfferUpdate(state, context: context, offeredThisSession: offeredUpdatesThisSession)
+            : LauncherGuidance.shouldOfferFullData(state, context: context, suppressed: suppressed,
+                                                     offeredThisSession: offeredFullDataThisSession)
+        guard shouldOffer else {
+            let done = patch ? offeredUpdatesThisSession.contains(state.identity)
+                : state.fullDataInstalled || state.fullDownloadPending || suppressed.contains(state.identity) || offeredFullDataThisSession.contains(state.identity)
+            if done {
                 pendingGuidanceOffer = false
             }
             return false
@@ -1114,22 +1106,23 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let expectedLocale = locale
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = L("Download game data before playing?")
-        alert.informativeText = L("The starter client downloads world assets while you play, which can cause pauses on a slow connection. Preloading about 130 GB helps reduce this. Allow about 132 GB of additional free space. You can pause and resume the download. Some small assets may still stream.\n\nYou can also play now. The first launch may take several minutes before a window appears.")
-        alert.addButton(withTitle: L("Download data"))
-        alert.addButton(withTitle: launchAfterDeclining ? L("Play with streaming") : L("Later"))
+        alert.messageText = patch ? L("Game update available · 68974e") : L("Download game data before playing?")
+        alert.informativeText = patch ? updateSummary : L("The starter client downloads world assets while you play, which can cause pauses on a slow connection. Preloading about 130 GB helps reduce this. Allow about 132 GB of additional free space. You can pause and resume the download. Some small assets may still stream.\n\nYou can also play now. The first launch may take several minutes before a window appears.")
+        alert.addButton(withTitle: patch ? L("Install game update") : L("Download data"))
+        alert.addButton(withTitle: launchAfterDeclining ? (patch ? L("Play") : L("Play with streaming")) : L("Later"))
         alert.buttons[0].keyEquivalent = ""
         alert.buttons[1].keyEquivalent = "\r"
         if launchAfterDeclining { alert.addButton(withTitle: L("Cancel")) }
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = L("Don't ask again for this installation")
+        alert.showsSuppressionButton = !patch
+        if !patch { alert.suppressionButton?.title = L("Don't ask again for this installation") }
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self else { return }
             self.launchNoticeVisible = false
             guard self.selected?.root == selected.root, self.locale == expectedLocale else { return }
             guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn else { return }
-            self.offeredFullDataThisSession.insert(state.identity)
-            if alert.suppressionButton?.state == .on {
+            if patch { self.offeredUpdatesThisSession.insert(state.identity) }
+            else { self.offeredFullDataThisSession.insert(state.identity) }
+            if !patch, alert.suppressionButton?.state == .on {
                 var saved = UserDefaults.standard.stringArray(forKey: "SuppressedFullDataOffers") ?? []
                 if !saved.contains(state.identity) { saved.append(state.identity) }
                 UserDefaults.standard.set(Array(saved.suffix(100)), forKey: "SuppressedFullDataOffers")
@@ -1137,7 +1130,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             DispatchQueue.main.async {
                 guard self.selected?.root == selected.root, self.locale == expectedLocale,
                       !self.busy, !self.updates.isPreparing, self.window.attachedSheet == nil else { return }
-                if response == .alertFirstButtonReturn { self.downloadFullData() }
+                if response == .alertFirstButtonReturn {
+                    guard self.guidanceState?.identity == state.identity, self.guidanceState?.updateAvailable == patch else { return }
+                    self.downloadFullData()
+                }
                 else if launchAfterDeclining { self.prepareAndLaunch(selected) }
             }
         }
@@ -1698,14 +1694,20 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             return
         }
         guard let selected else { updateButtons(); return }
+        guard guidanceRoot == selected.root, guidanceLocale == locale, let guidanceState else {
+            refreshGuidance(offerWhenReady: true)
+            return
+        }
+        let patch = guidanceState.updateAvailable
+        if patch { offeredUpdatesThisSession.insert(guidanceState.identity) }
         let token = InstallCancellation()
         installCancellation = token
         busy = true
         downloadBar.isHidden = false
         downloadBar.doubleValue = 0
         badge.stringValue = L("DOWNLOADING GAME DATA")
-        log(L("Preparing the full game data download from Firestorm…"))
-        detail.stringValue = L("This optional download can be large. Keep World of Warcraft closed until it finishes, or pause to continue later.")
+        log(patch ? L("Downloading Firestorm game data 68974e…") : L("Preparing the full game data download from Firestorm…"))
+        detail.stringValue = patch ? updateSummary : L("This optional download can be large. Keep World of Warcraft closed until it finishes, or pause to continue later.")
         updateButtons()
         let currentLocale = locale
         let backingVolume = managedDestination?.standardizedFileURL == selected.root.standardizedFileURL
@@ -1713,13 +1715,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let managedRecord = managedVolumeRecord
         DispatchQueue.global(qos: .utility).async {
             let result = Result {
-                try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token, backingVolume: backingVolume) { item in
+                let report: (InstallProgress) -> Void = { item in
                     DispatchQueue.main.async {
                         guard self.installCancellation === token, !token.isCancelled else { return }
                         self.status.stringValue = item.message
                         self.downloadBar.doubleValue = item.fraction
                         self.detail.stringValue = self.downloadProgressDetail(item)
                     }
+                }
+                if patch {
+                    try GameDataUpdate().install(in: selected, cancellation: token, backingVolume: backingVolume, progress: report)
+                } else {
+                    try FullClientDownloader().download(in: selected, locale: currentLocale, cancellation: token, backingVolume: backingVolume, progress: report)
                 }
             }
             let managedMountLost: Bool
@@ -1734,22 +1741,25 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
                 switch result {
                 case .success:
                     self.pausedFullDataRoot = nil
-                    self.log(L("Full game data downloaded. Click Play to start Firestorm."))
-                    self.detail.stringValue = L("The full game data for the selected language is installed. Future server updates may require more downloads.")
-                    self.refreshGuidance()
+                    self.log(patch ? L("Game data updated to 68974e. Ready to play.") : L("Full game data downloaded. Click Play to start Firestorm."))
+                    self.detail.stringValue = patch ? "" : L("The full game data for the selected language is installed. Future server updates may require more downloads.")
+                    self.guidanceState = nil
+                    self.refreshGuidance(offerWhenReady: !patch)
                 case .failure(let error):
-                    self.pausedFullDataRoot = selected.root
-                    self.badge.stringValue = L("FULL DATA DOWNLOAD PAUSED")
+                    if !patch {
+                        self.pausedFullDataRoot = selected.root
+                        self.badge.stringValue = L("FULL DATA DOWNLOAD PAUSED")
+                    }
                     let lostCurrentMount = managedMountLost && self.managedVolumeRecord == managedRecord
                     if lostCurrentMount { self.markManagedVolumeUnavailable() }
                     if token.isCancelled {
-                        self.log(L("Full data download paused. Downloaded parts are saved."))
+                        self.log(patch ? L("Game update paused. Downloaded parts are saved.") : L("Full data download paused. Downloaded parts are saved."))
                     } else {
-                        self.diagnostics.record(.fullDownload, error: error)
+                        self.diagnostics.record(patch ? .gameDataUpdate : .fullDownload, error: error)
                         self.log(error.localizedDescription, error: true)
                     }
                     if !lostCurrentMount {
-                        self.detail.stringValue = token.isCancelled
+                        self.detail.stringValue = patch ? L("Click Install game update to resume. Keep World of Warcraft closed.") : token.isCancelled
                             ? L("Click Resume full data download to continue. Keep the same game language to reuse downloaded parts.")
                             : L("Downloaded parts are saved. Use Download log or Copy diagnostics for details, then resume with the same game language.")
                     }
@@ -2108,6 +2118,10 @@ final class AppController: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     @objc private func openDownloadLog() {
+        if guidanceState?.updateAvailable == true, let root = selected?.root {
+            let log = root.appendingPathComponent(GameDataUpdate.stageName + "/downloads/download.log")
+            if (try? LauncherCore.ensureMutablePath(log, root: root)) != nil, revealLogFile(log) { return }
+        }
         // The local copy stays accessible when the external drive is offline.
         if pendingInstallDestination == nil, let root = fullDownloadDiagnosticRoot,
            revealLogFile(FullDownloadTrace.logURL(for: root)) { return }

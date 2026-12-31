@@ -2,9 +2,9 @@ import Foundation
 import CryptoKit
 import Darwin
 
-/// The official full A snapshot followed by its A -> D data patch. Executables,
-/// configs and Windows-only extras in the containers are deliberately ignored.
-/// The installed native client and pinned D configuration remain authoritative.
+/// Preserve the A + A → D transfer order for existing checkpoints. Only
+/// clients already on E append the D → E archive. The native configuration
+/// and the installed game application remain outside this transaction.
 struct FullDownloadPlan {
     struct Identity: Decodable {
         let build: String
@@ -42,6 +42,10 @@ struct FullDownloadPlan {
     var requiredFreeBytes: Int64 { totalBytes + (transfers.map { $0.part.size }.max() ?? 0) + 1_000_000_000 }
 
     init(full: Data, delta: Data, locale: String) throws {
+        try self.init(full: full, delta: delta, locale: locale, latest: nil)
+    }
+
+    private init(full: Data, delta: Data, locale: String, latest: Transfer?) throws {
         guard ["ruRU", "enUS", "enGB", "deDE", "frFR", "esES"].contains(locale) else {
             throw LauncherFailure(L("Unsupported game language."))
         }
@@ -51,8 +55,9 @@ struct FullDownloadPlan {
         let patch = try decoder.decode(Manifest.self, from: delta)
         guard base.tool == "casc-patch 1.0", patch.tool == base.tool,
               base.from == nil, base.to.build == "69a0188874d19c016527bb127d596040",
-              patch.from == base.to.build, patch.to.build == CleanInstaller.build,
-              patch.to.cdn == CleanInstaller.cdn else {
+              base.to.cdn == "8c87c088860934d2072933824ac56314",
+              patch.from == base.to.build, patch.to.build == GameDataRevision.previous.build,
+              patch.to.cdn == GameDataRevision.previous.cdn else {
             throw LauncherFailure(L("The full download manifests do not match the supported game build."))
         }
         let contentLocale = locale == "enGB" ? "enUS" : locale
@@ -66,20 +71,11 @@ struct FullDownloadPlan {
             for archive in manifest.archives where archive.kind == "common" ||
                 (["text", "speech"].contains(archive.kind) && archive.locale == contentLocale) {
                 for part in archive.parts {
-                    guard part.file.range(of: #"^[A-Za-z0-9.-]+\.cpatch$"#, options: .regularExpression) != nil,
-                          !part.file.contains(".."), part.size > 64, part.size <= 1_100_000_000,
-                          part.md5.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) != nil,
-                          part.files >= 0, part.files <= 2_000_000,
-                          part.content >= 0, part.content < part.size else {
-                        throw LauncherFailure(L("The full download manifest contains an invalid archive."))
-                    }
-                    let path = "/68974/\(folder)/\(part.file)"
-                    selected.append(.init(part: part,
-                        url: URL(string: "https://midnight-1207.launcher-cdn.firestorm-servers.com" + path)!,
-                        russianMirror: URL(string: "http://midnight-1207.launcher-cdn-proxy.firestorm-servers.com" + path)!))
+                    selected.append(try Self.transfer(part, folder: folder))
                 }
             }
         }
+        if let latest { selected.append(latest) }
         guard !selected.isEmpty, selected.count < 512,
               Set(selected.map { $0.part.file }).count == selected.count else {
             throw LauncherFailure(L("The full download manifest contains duplicate or excessive archives."))
@@ -87,18 +83,62 @@ struct FullDownloadPlan {
         transfers = selected
     }
 
-    static func bundled(in resources: URL, locale: String) throws -> FullDownloadPlan {
-        let folder = resources.appendingPathComponent("FullDownload", isDirectory: true)
-        func read(_ name: String, sha256: String) throws -> Data {
-            let bytes = try Data(contentsOf: folder.appendingPathComponent(name))
-            guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == sha256 else {
-                throw LauncherFailure(L("The bundled full download manifest failed its checksum."))
-            }
-            return bytes
+    private static func transfer(_ part: Part, folder: String) throws -> Transfer {
+        guard part.file.range(of: #"^[A-Za-z0-9.-]+\.cpatch$"#, options: .regularExpression) != nil,
+              !part.file.contains(".."), part.size > 64, part.size <= 1_100_000_000,
+              part.md5.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) != nil,
+              part.files >= 0, part.files <= 2_000_000,
+              part.content >= 0, part.content < part.size else {
+            throw LauncherFailure(L("The full download manifest contains an invalid archive."))
         }
-        return try .init(full: read("midnight-68974-full.json", sha256: "09a072145efe5f9530f4d63fba5c453335ebb18cbd370069f8c6e1ec6981ecfb"),
-                         delta: read("midnight-68974a-68974d.json", sha256: "fbc1ebc75466478cff0b3005d096f3c4c1b35ea14bf50548ae06280d0210bd15"),
-                         locale: locale)
+        let path = "/68974/\(folder)/\(part.file)"
+        return Transfer(part: part,
+            url: URL(string: "https://midnight-1207.launcher-cdn.firestorm-servers.com" + path)!,
+            russianMirror: URL(string: "http://midnight-1207.launcher-cdn-proxy.firestorm-servers.com" + path)!)
+    }
+
+    private static func read(_ name: String, in resources: URL, sha256: String) throws -> Data {
+        let folder = resources.appendingPathComponent("FullDownload", isDirectory: true)
+        let bytes = try Data(contentsOf: folder.appendingPathComponent(name))
+        guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == sha256 else {
+            throw LauncherFailure(L("The bundled full download manifest failed its checksum."))
+        }
+        return bytes
+    }
+
+    static func revisionPatch(in resources: URL) throws -> Transfer {
+        let manifest = try read("midnight-68974d-68974e.json", in: resources,
+                                sha256: "c3c39e027d72693a9adb192536558eb0b250f184f91922b2d280127e454c4cda")
+        return try parseRevisionPatch(manifest)
+    }
+
+    /// The D → E manifest lists empty language containers. Only its common
+    /// archive has game data. Refuse a changed layout instead of silently
+    /// dropping any future localized payload.
+    static func parseRevisionPatch(_ data: Data) throws -> Transfer {
+        let patch = try JSONDecoder().decode(Manifest.self, from: data)
+        let common = patch.archives.filter { $0.kind == "common" }
+        guard patch.tool == "casc-patch 1.0", patch.from == GameDataRevision.previous.build,
+              patch.to.build == GameDataRevision.current.build, patch.to.cdn == GameDataRevision.current.cdn,
+              common.count == 1, common[0].locale == nil, common[0].parts.count == 1,
+              let part = common[0].parts.first, part.file == "midnight-68974d-68974e.common.001.cpatch",
+              part.files > 0, part.content > 0,
+              patch.archives.allSatisfy({ archive in
+                  archive.kind == "common" ||
+                  (["text", "speech"].contains(archive.kind) && archive.locale != nil &&
+                   archive.parts.allSatisfy { $0.files == 0 && $0.content == 0 })
+              }) else {
+            throw LauncherFailure(L("The full download manifests do not match the supported game build."))
+        }
+        return try transfer(part, folder: "casc-d-to-e")
+    }
+
+    static func bundled(in resources: URL, locale: String, revision: GameDataRevision = .current) throws -> FullDownloadPlan {
+        try .init(full: read("midnight-68974-full.json", in: resources,
+                             sha256: "09a072145efe5f9530f4d63fba5c453335ebb18cbd370069f8c6e1ec6981ecfb"),
+                  delta: read("midnight-68974a-68974d.json", in: resources,
+                              sha256: "fbc1ebc75466478cff0b3005d096f3c4c1b35ea14bf50548ae06280d0210bd15"),
+                  locale: locale, latest: revision == .current ? revisionPatch(in: resources) : nil)
     }
 }
 
@@ -114,6 +154,32 @@ final class FullClientDownloader {
         let build: String
         let locale: String
     }
+    // Prior releases wrote a checkpoint even when the free-space preflight
+    // failed. Do not strand a starter install on D because of an empty attempt.
+    enum PreviousDownload { case none, empty, completed, pending }
+
+    static func previousDownload(in root: URL) -> PreviousDownload {
+        let files = FileManager.default
+        let stage = root.appendingPathComponent(".firestorm-full-download", isDirectory: true)
+        let state = stage.appendingPathComponent("checkpoint.json")
+        guard files.fileExists(atPath: state.path) else { return .none }
+        guard (try? LauncherCore.ensureMutablePath(state, root: root)) != nil,
+              let attrs = try? files.attributesOfItem(atPath: state.path), attrs[.type] as? FileAttributeType == .typeRegular,
+              let data = try? GameInstallation.boundedRead(state),
+              let saved = try? JSONDecoder().decode(Checkpoint.self, from: data),
+              saved.root == root.path, saved.build == CleanInstaller.previousBuild else { return .pending }
+        if !saved.snapshotReady, (try? files.contentsOfDirectory(atPath: stage.path)) == ["checkpoint.json"] {
+            return .empty
+        }
+        let marker = root.appendingPathComponent("Data/.firestorm-full-data.json")
+        if (try? LauncherCore.ensureMutablePath(marker, root: root)) != nil,
+           let attrs = try? files.attributesOfItem(atPath: marker.path), attrs[.type] as? FileAttributeType == .typeRegular,
+           let bytes = try? GameInstallation.boundedRead(marker),
+           let done = try? JSONDecoder().decode(Completion.self, from: bytes),
+           done.build == saved.build, done.locale == saved.locale { return .completed }
+        return .pending
+    }
+
     private let resources: URL
     private let diagnosticsDirectory: URL?
     init(resources: URL = Bundle.main.resourceURL ?? Bundle.main.bundleURL, diagnosticsDirectory: URL? = nil) {
@@ -150,20 +216,27 @@ final class FullClientDownloader {
                                  backingVolume: URL?, trace: FullDownloadTrace, progress: @escaping (InstallProgress) -> Void) throws {
         var transport = Transport(preferRussianMirror: FirestormRouting.preferRussianMirror)
         trace.phase("load_plan")
-        let plan = try FullDownloadPlan.bundled(in: resources, locale: locale)
-        trace.record("plan_loaded", fields: ["parts": String(plan.transfers.count), "bytes": String(plan.totalBytes),
-                                             "build_config": CleanInstaller.build, "cdn_config": CleanInstaller.cdn])
         let files = FileManager.default
         let root = game.root.standardizedFileURL
-        let metadata = try String(contentsOf: root.appendingPathComponent(".fsbuild"), encoding: .utf8)
-        guard Self.hasPinnedBuild(metadata) else {
+        let info = root.appendingPathComponent(".fsbuild")
+        try LauncherCore.ensureMutablePath(info, root: root)
+        guard let metadata = String(data: try GameInstallation.boundedRead(info), encoding: .utf8),
+              let revision = GameDataRevision.detect(in: metadata) else {
             throw LauncherFailure(L("The selected client does not use the supported Firestorm data configuration."))
         }
+        // Only resume a real legacy download on D. Never begin a new D
+        // snapshot (including between Data publication and .fsbuild commit).
+        if revision == .previous, Self.previousDownload(in: root) != .pending {
+            throw LauncherFailure(L("Install the game update before starting a new full download."))
+        }
+        let plan = try FullDownloadPlan.bundled(in: resources, locale: locale, revision: revision)
+        trace.record("plan_loaded", fields: ["parts": String(plan.transfers.count), "bytes": String(plan.totalBytes),
+                                             "build_config": revision.build, "cdn_config": revision.cdn])
         let installedData = root.appendingPathComponent("Data", isDirectory: true)
         let markerName = ".firestorm-full-data.json"
         if let data = try? Data(contentsOf: installedData.appendingPathComponent(markerName)),
            let completed = try? JSONDecoder().decode(Completion.self, from: data),
-           completed.build == CleanInstaller.build, completed.locale == locale {
+           completed.build == revision.build, completed.locale == locale {
             progress(.init(message: L("Full game data is already installed for this language."),
                            completedBytes: plan.totalBytes, totalBytes: plan.totalBytes, bytesPerSecond: 0))
             return
@@ -185,7 +258,7 @@ final class FullClientDownloader {
         var checkpoint: Checkpoint
         if files.fileExists(atPath: checkpointURL.path) {
             checkpoint = try JSONDecoder().decode(Checkpoint.self, from: Data(contentsOf: checkpointURL))
-            guard checkpoint.root == root.path, checkpoint.build == CleanInstaller.build, checkpoint.locale == locale,
+            guard checkpoint.root == root.path, checkpoint.build == revision.build, checkpoint.locale == locale,
                   checkpoint.firstArchive >= 0, checkpoint.firstArchive <= 1024 - plan.transfers.count else {
                 throw LauncherFailure(L("Resume the full data download using its original game language."))
             }
@@ -193,10 +266,9 @@ final class FullClientDownloader {
             guard try files.contentsOfDirectory(atPath: stage.path).isEmpty else {
                 throw LauncherFailure(L("The full download folder is not a recognized partial download."))
             }
-            checkpoint = .init(root: root.path, build: CleanInstaller.build, locale: locale,
+            checkpoint = .init(root: root.path, build: revision.build, locale: locale,
                                firstArchive: try CASCStorage.nextArchiveNumber(in: installedData.appendingPathComponent("data")),
                                snapshotReady: false)
-            try JSONEncoder().encode(checkpoint).write(to: checkpointURL, options: .atomic)
         }
         if !checkpoint.snapshotReady {
             trace.phase("prepare_snapshot")
@@ -217,6 +289,7 @@ final class FullClientDownloader {
                 throw LauncherFailure(LF("Full game data needs approximately %@ of additional free space.",
                                         ByteCountFormatter.string(fromByteCount: plan.requiredFreeBytes, countStyle: .file)))
             }
+            try JSONEncoder().encode(checkpoint).write(to: checkpointURL, options: .atomic)
             progress(.init(message: L("Preparing an independent copy of existing game data…"), completedBytes: 0,
                            totalBytes: plan.totalBytes, bytesPerSecond: 0))
             // Clones retain already streamed macOS assets without duplicating
@@ -378,7 +451,7 @@ final class FullClientDownloader {
             trace.record("finalize_progress", durable: false)
         }
         trace.record("indices_complete")
-        try JSONEncoder().encode(Completion(build: CleanInstaller.build, locale: locale))
+        try JSONEncoder().encode(Completion(build: revision.build, locale: locale))
             .write(to: stagedData.appendingPathComponent(markerName), options: .atomic)
         try cancellation.check()
         try requireStopped()
@@ -440,16 +513,7 @@ final class FullClientDownloader {
     }
 
     static func hasPinnedBuild(_ text: String) -> Bool {
-        let lines = text.split(whereSeparator: \.isNewline)
-        guard let header = lines.first else { return false }
-        let columns = header.components(separatedBy: "|").map { $0.components(separatedBy: "!")[0] }
-        guard let active = columns.firstIndex(of: "Active"), let build = columns.firstIndex(of: "Build Key"),
-              let cdn = columns.firstIndex(of: "CDN Key"), let product = columns.firstIndex(of: "Product") else { return false }
-        return lines.dropFirst().contains { line in
-            let values = line.components(separatedBy: "|")
-            return values.count == columns.count && values[active] == "1" && values[product] == "wow" &&
-                values[build] == CleanInstaller.build && values[cdn] == CleanInstaller.cdn
-        }
+        GameDataRevision.detect(in: text) != nil
     }
 
     private func requireStopped() throws {

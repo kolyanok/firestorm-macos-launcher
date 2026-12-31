@@ -63,14 +63,10 @@ enum LauncherDiagnosticExportTests {
         Game build: 12.0.7.68974
         Silvermoon realm: Online
         Login endpoint: Reachable
-        Login region preference: WINDOWS
-        Login region preference: RU_PROXY
-        Login region preference: RU_PROXY private-password
-        Full download preference: automatic
-        Streaming preference: russian
-        Streaming preference: secret-token
-        Login region preference: secret-token
-        Full download preference: private-password
+        RU proxy: On
+        RU proxy: On private-password
+        RU proxy: secret-token
+        RU proxy: 192.168.42.17
         Recent launcher errors (this session):
         - Download full game data failed (Cocoa 256 → POSIX 5). account@example.com private-password secret-token /Users/private-user
         - Restore add-on backup failed (Cocoa 4). private-password /Users/private-user
@@ -106,12 +102,8 @@ enum LauncherDiagnosticExportTests {
         let text = String(decoding: try unzip(["-p", destination.path, "diagnostics.txt"]), as: UTF8.self)
         try expect(full.contains("download_route_fallback") && full.contains("ru_mirror") && full.contains("primary"),
                    "retain mirror fallback events with allowlisted routes")
-        try expect(text.contains("Streaming preference: russian") && !text.contains("Streaming preference: secret-token"),
-                   "keep only the selected streaming source")
-        try expect(text.contains("Login region preference: RU_PROXY") && !text.contains("RU_PROXY private-password"),
-                   "The RU proxy diagnostic accepts the exact preference label only")
-        try expect(text.contains("Login region preference: WINDOWS") && text.contains("Full download preference: automatic"),
-                   "keep region preferences without arbitrary strings")
+        try expect(text.components(separatedBy: "\n").filter { $0.hasPrefix("RU proxy:") } == ["RU proxy: On"],
+                   "Only the exact proxy switch state is exported")
         try expect(text.contains("Cocoa 256 → POSIX 5") && text.contains("Last phase: write_casc"), "summary preserves technical error and phase")
         try expect(text.contains("Operation update: 2026-12-13T02:00:01Z"), "summary preserves normalized dates")
         try expect(text.contains("Launcher version: 1.1.20") && !text.contains("Launcher version: account"), "version lines are schema validated")

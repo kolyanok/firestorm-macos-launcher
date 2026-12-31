@@ -35,6 +35,51 @@ enum LauncherGuidanceTests {
         try expect(initial.identity.count == 64, "Preference identities use a fixed-size digest rather than storing the client path")
         try expect(state().identity == initial.identity, "Repeated inspection keeps the same installation identity")
 
+        let fsbuild = root.appendingPathComponent(".fsbuild")
+        let current = CleanInstaller.buildInfo(locale: "ruRU").replacingOccurrences(of: "\n", with: "\r\n")
+        let previous = current.replacingOccurrences(of: CleanInstaller.build, with: CleanInstaller.previousBuild)
+                              .replacingOccurrences(of: CleanInstaller.cdn, with: CleanInstaller.previousCDN)
+        try previous.write(to: fsbuild, atomically: true, encoding: .utf8)
+        let oldStarter = state()
+        try expect(LauncherGuidance.shouldOfferUpdate(oldStarter, context: ready, offeredThisSession: []),
+                   "A starter D client gets the update first")
+        try expect(!LauncherGuidance.shouldOfferFullData(oldStarter, context: ready), "D upgrade takes priority over 130 GB")
+        try writeMarker(build: CleanInstaller.previousBuild)
+        let oldFull = state()
+        try expect(oldFull.fullDataInstalled && oldFull.updateAvailable, "Completed D still qualifies for the update")
+        try expect(!LauncherGuidance.shouldOfferUpdate(oldFull, context: ready, offeredThisSession: [oldFull.identity]), "Later lasts for the session")
+        for blocked in [LauncherGuidance.OfferContext(gameIsRunning: true), .init(busy: true), .init(hasAttachedSheet: true),
+                        .init(installationPending: true), .init(volumeAvailable: false), .init(windowIsVisible: false)] {
+            try expect(!LauncherGuidance.shouldOfferUpdate(oldFull, context: blocked, offeredThisSession: []),
+                       "No update sheet while unavailable, in use, hidden or presenting a sheet")
+        }
+        let stage = root.appendingPathComponent(".firestorm-full-download")
+        try files.createDirectory(at: stage, withIntermediateDirectories: false)
+        func checkpoint(ready: Bool) throws {
+            let record: [String: Any] = ["root": root.resolvingSymlinksInPath().path, "build": CleanInstaller.previousBuild,
+                                        "locale": "ruRU", "firstArchive": 1, "snapshotReady": ready]
+            try JSONSerialization.data(withJSONObject: record).write(to: stage.appendingPathComponent("checkpoint.json"))
+        }
+        try checkpoint(ready: true)
+        try expect(state().updateAvailable, "A stale checkpoint after publication does not block an update")
+        try files.removeItem(at: marker)
+        try expect(!state().updateAvailable && state().fullDownloadPending && !LauncherGuidance.shouldOfferFullData(state(), context: ready),
+                   "A partial D download remains resumable without a competing offer")
+        try checkpoint(ready: false)
+        try expect(state().updateAvailable, "A failed preflight alone does not strand the client on D")
+        try files.removeItem(at: stage)
+        let parsed = GameBuildMetadata(previous)
+        try expect(parsed?.updating(to: .current, source: .primary) == current, "Upgrade keeps CRLF and tags intact")
+        let custom = previous.replacingOccurrences(of: FirestormRouting.StreamingSource.primary.host, with: "custom.example:123")
+        let result = GameBuildMetadata(custom)?.updating(to: .current, source: .russian)
+        try expect(result == current.replacingOccurrences(of: FirestormRouting.StreamingSource.primary.host, with: "custom.example:123"),
+                   "Revision changes preserve custom hosts")
+        try current.write(to: fsbuild, atomically: true, encoding: .utf8)
+        try expect(!state().updateAvailable && state().identity != oldFull.identity, "E needs no repeat upgrade")
+        try files.removeItem(at: fsbuild)
+        try expect(CleanInstaller.objects.reduce(Int64(0)) { $0 + $1.size } == 296_985_735, "Pinned E starter size")
+        try expect(GameDataUpdate.supplemental.reduce(Int64(0)) { $0 + $1.size } == 62_479_877, "Only missing bootstrap objects and config accompany the patch")
+
         try writeMarker()
         try expect(state().fullDataInstalled, "Completion requires the supported build and selected game locale")
         try expect(!LauncherGuidance.shouldOfferFullData(state(), context: ready), "A completed client is not asked to download again")

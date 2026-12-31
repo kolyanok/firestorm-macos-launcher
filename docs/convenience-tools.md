@@ -8,18 +8,21 @@ To undo an update, close WoW, select the add-on and choose **Restore add-on…**
 
 ## Connection and downloads
 
-Open **Manage… → Connection and downloads…**. Each setting is saved independently.
+**Game → RU proxy** is beside the login status and works before you select a game folder. It starts **off** in 1.1.22 even if you used a proxy or mirror in a preview. The launcher remembers your choice. Close WoW and pause downloads to change it, then click **Play** or resume with the same folder and game language.
 
-- **Game login server** defaults to EU (`eu.mnight.fstorm.eu`). **RU hostname** (`ru.mnight.fstorm.eu`) and **Windows hostname** (`eu.sl.logon.firestorm-servers.com`) may resolve to the same address as EU. Your existing selection is preserved.
-- **RU proxy (test)** selects `212.41.10.248` for login on the standard port `1119`. This was the peer observed during automatic sign-in on Windows. On Mac, restart WoW and sign in manually. A green indicator only confirms a TCP connection. The game handles authentication and the subsequent realm connection. If login stalls, switch back to **EU** and relaunch WoW.
-- **Starter files and in-game streaming** uses the primary HTTP server (`57.129.6.7:105`) by default. Choose **Russian mirror (HTTP)** (`212.41.10.248:93`) if the starter install stalls. Resume with the same destination and game language to keep your partial download. The launcher checks each file against the bundled build metadata. To switch back, select **Primary (HTTP)** and resume.
-- For an installed game, quit WoW and click **Play** after changing the streaming setting. **Play** and **Repair client** update the known CDN pair in `.fsbuild` for the supported build. Custom servers are preserved. **Check** leaves the file unchanged.
-- **Full game data** defaults to the primary HTTPS server. Choose the Russian HTTP mirror manually or select **Automatic** to use it when the macOS region is Russia. Automatic selection uses the local region setting without an IP lookup. Pause and resume to apply a change to a running full download. The progress line shows **RU** while the mirror is selected. On failure the rest of the run uses the primary server. See [archive verification](full-data-download.md#archive-servers).
-- News, add-ons and launcher updates use their usual services. These settings apply only to the launcher and the selected game.
+| Connection | Off (default) | On |
+| --- | --- | --- |
+| Game login | `eu.mnight.fstorm.eu:1119` | `212.41.10.248:1119` |
+| Starter files and in-game streaming | `57.129.6.7:105` | `212.41.10.248:93` |
+| Full game data | Primary HTTPS server | [Russian HTTP mirror](full-data-download.md#archive-servers) with fallback to the primary server |
+
+In a mobile hotspot test, the launcher reached `212.41.10.248:1119` and downloaded files from the Russian mirror. The green indicator confirms that the login endpoint is reachable. WoW handles sign-in and the realm connection.
+
+**Play** and **Repair client** update recognized server entries in `.fsbuild` and preserve custom servers. **Verify** leaves the file unchanged. News, add-ons and launcher updates keep their usual services.
 
 ### Speed and remaining time
 
-**Game download speed** offers unlimited speed or limits of 1, 5, 10 or 25 MB/s. The setting is remembered and can change during starter/full game-data downloads. It does not throttle the game's own streaming or small catalog/update requests.
+**Manage… → Game download speed…** offers unlimited speed or limits of 1, 5, 10 or 25 MB/s. The setting is remembered and can change during starter/full game-data downloads. It does not throttle the game's own streaming or small catalog/update requests.
 
 The displayed network speed uses the most recent 2.5 seconds, excluding resumed bytes and time spent checking files. A stalled transfer falls to zero. Remaining time is approximate and covers downloading only; verification, archive conversion and installation can take more time. Those phases do not display disk-reading throughput as network speed.
 

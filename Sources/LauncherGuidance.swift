@@ -10,6 +10,8 @@ enum LauncherGuidance {
         let fullDataInstalled: Bool
         let isAvailable: Bool
         let isSupportedLocale: Bool
+        var updateAvailable = false
+        var fullDownloadPending = false
     }
 
     struct OfferContext {
@@ -26,7 +28,7 @@ enum LauncherGuidance {
         let locale: String
     }
 
-    /// Reads directory attributes and at most 4 KiB of completion metadata. No
+    /// Reads directory attributes, bounded .fsbuild and completion metadata. No
     /// world archives are enumerated, read, verified or modified here.
     static func inspect(root: URL, locale: String, build: String = CleanInstaller.build) -> InstallationState {
         let canonical = root.resolvingSymlinksInPath().standardizedFileURL
@@ -39,21 +41,41 @@ enum LauncherGuidance {
             dataAttributes?[.type] as? FileAttributeType == .typeDirectory
         let supported = ["ruRU", "enUS", "enGB", "deDE", "frFR", "esES"].contains(locale)
 
+        let metadata = canonical.appendingPathComponent(".fsbuild")
+        var revision: GameDataRevision?
+        if available, let attrs = try? files.attributesOfItem(atPath: metadata.path),
+           attrs[.type] as? FileAttributeType == .typeRegular,
+           let bytes = try? GameInstallation.boundedRead(metadata), let text = String(data: bytes, encoding: .utf8) {
+            revision = GameDataRevision.detect(in: text)
+        }
+        let activeBuild = revision?.build ?? build
+        let partial = available && GameDataUpdate.hasPartialFullDownload(in: canonical)
+
         // Path alone would suppress a new installation created at the same
         // destination. The root inode and creation date survive ordinary file
         // changes and APFS remounts, but distinguish a replacement directory.
         // Do not use the filesystem device number: it can change on remount.
         let inode = (rootAttributes?[.systemFileNumber] as? NSNumber)?.stringValue ?? "missing"
         let creation = (rootAttributes?[.creationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        let identityParts = [canonical.path, inode, String(creation), build, locale]
+        let identityParts = [canonical.path, inode, String(creation), activeBuild, locale]
         let encoded = (try? JSONEncoder().encode(identityParts)) ?? Data()
         let identity = SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
 
         let marker = dataRoot.appendingPathComponent(".firestorm-full-data.json")
         let completion = available ? readCompletion(at: marker) : nil
-        let full = supported && completion?.build == build && completion?.locale == locale
+        let full = supported && completion?.build == activeBuild && completion?.locale == locale
         return InstallationState(identity: identity, fullDataInstalled: full,
-                                 isAvailable: available, isSupportedLocale: supported)
+                                 isAvailable: available, isSupportedLocale: supported,
+                                 updateAvailable: revision == .previous && !partial, fullDownloadPending: partial)
+    }
+
+    private static func ready(_ state: InstallationState, _ context: OfferContext) -> Bool {
+        state.isAvailable && state.isSupportedLocale && context.volumeAvailable && context.windowIsVisible &&
+            !context.busy && !context.gameIsRunning && !context.installationPending && !context.hasAttachedSheet
+    }
+
+    static func shouldOfferUpdate(_ state: InstallationState, context: OfferContext, offeredThisSession: Set<String>) -> Bool {
+        state.updateAvailable && ready(state, context) && !offeredThisSession.contains(state.identity)
     }
 
     /// The caller owns persistence and UI. Put "Later" identities in a session
@@ -61,10 +83,8 @@ enum LauncherGuidance {
     /// prevents startup, verification and Play from opening repeated sheets.
     static func shouldOfferFullData(_ state: InstallationState?, context: OfferContext,
                                     suppressed: Set<String> = [], offeredThisSession: Set<String> = []) -> Bool {
-        guard let state, state.isAvailable, state.isSupportedLocale, !state.fullDataInstalled,
-              context.volumeAvailable, context.windowIsVisible,
-              !context.busy, !context.gameIsRunning, !context.installationPending,
-              !context.hasAttachedSheet,
+        guard let state, ready(state, context), !state.fullDataInstalled, !state.updateAvailable,
+              !state.fullDownloadPending,
               !suppressed.contains(state.identity), !offeredThisSession.contains(state.identity) else { return false }
         return true
     }
